@@ -91,3 +91,9 @@ curl -sS -w '\nHTTP %{http_code}\n' \
 - 保存风格要求会同步尝试重新蒸馏，最长 90 秒；保持既有 360 秒请求超时配置。失败时新风格仍保存，旧手册失效，生成与对话使用最新原始要求，界面提供提示。
 - 无新增依赖、表或列，无需迁移、重建向量或调整环境变量。拉取后重启 Web 应用并强刷页面；历史标题不一致可通过再次确认或“只调整本段大纲”修复。更新不会批量重写历史正文。
 - 回归测试：`python -m unittest discover -s tests -v`；本地数据库临时表验证：`TSAI_TEST_DATABASE=1 python -m unittest discover -s tests -v`（强制回滚专用连接，不写用户数据）。
+
+## 8. 大纲检查基线与误触发修复
+
+- 新增 `writing_sections.outline_review_baseline TEXT`。Web startup 的 `init_writing_tables()` 会幂等补列；也可在相同虚拟环境执行 `python -m scripts.migrate`。部署须重启 Web 应用，让补列完成后使用新版代码；无需重新生成正文或向量。
+- 老段落首次确认建立基线，不作追溯性重写；后续小改动或取消确认再确认不调用 AI。需要检查的实际变更使用完整正文，自动建议限定本段。
+- 强刷网页以加载新的弹窗文案和过期建议校验。数据库回归用强制回滚连接和临时表，不使用用户数据；`docs/old_edit.md`、`docs/new_edit.md` 是用户本地样本，不随代码提交。

@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import re
 import uuid
@@ -36,6 +37,7 @@ from backend.db import (
     touch_section_generated_at,
     update_writing_section,
     section_heading_from_content,
+    record_outline_review_baseline,
     delete_writing_section,
     get_writing_section_images,
     upsert_writing_section_image_prompt,
@@ -46,6 +48,7 @@ from backend.db import (
 )
 from backend.rag import get_embedding, query_rag_by_files
 from backend.writing_chat import generate_writing_chat_reply
+from backend.outline_review import markdown_headings, outline_review_reason, valid_local_outline
 
 _FORMAT_SYSTEM = (
     "你是一个专业的中文文章 Markdown 排版助手。\n"
@@ -318,6 +321,8 @@ class UpdateSectionRequest(BaseModel):
 
 
 class ApplyOutlineReviewRequest(BaseModel):
+    review_content_hash: Optional[str] = None
+    review_sub_outline_hash: Optional[str] = None
     scope: str   # "section" | "overall"
     section_suggestion: Optional[str] = None
     overall_suggestion: Optional[str] = None
@@ -889,32 +894,31 @@ async def patch_section(
     if not await update_writing_section(section_id, task_id, **data):
         raise HTTPException(status_code=404, detail="段落不存在")
 
-    # 用户点"确认"（定稿）时，顺带跑一次和"生成"完全同一套的大纲一致性检查
-    # （_check_outline_drift）——手动编辑轮次越多，最终定稿内容离当初的 sub_outline
-    # 越可能跑偏，而这条路径此前完全没有机会触发这个检查（只有"生成"接口调用它）。
-    # 检查本身"少改动"是复用同一个 prompt 天然带来的（它已经要求"优先只给本段建议，
-    # 非必要不提整体建议"），应用时怎么改（只改这段 vs 整体重写）仍然交给前端弹窗
-    # 让用户选，和"生成"触发时一模一样，不在这里替用户做决定。
-    # 只读比对、失败不影响确认本身已经生效这一事实，所以照 generate 的先例整个包一层
-    # try/except；只有"确认"（非"取消确认"）才跑，且要求别的段落已经有内容可比对。
+    # Confirmation itself is deterministic. Only material edits since the previous
+    # confirmed text may request optional local-outline advice from the model.
     outline_review = None
     if data.get("status") == "confirmed":
         section_now = await get_writing_section(section_id, task_id)
         final_content = (section_now or {}).get("content") or ""
         if final_content.strip():
-            all_secs = await get_writing_sections(task_id)
-            other_have_content = any(
-                str(s["id"]) != section_id and (s.get("content") or "").strip() for s in all_secs
-            )
-            task = await get_writing_task(task_id, user["id"]) if other_have_content else None
-            if task:
-                try:
-                    outline_review = await _check_outline_drift(
-                        task, all_secs, section_id, section_now["heading"], final_content,
-                    )
-                except Exception as e:
-                    outline_review = None
-                    logger.warning("确认段落时大纲一致性检查失败（不影响确认本身）：%s", e)
+            baseline = section_now.get("outline_review_baseline")
+            reason = outline_review_reason(baseline, final_content)
+            if reason:
+                task = await get_writing_task(task_id, user["id"])
+                if task:
+                    try:
+                        outline_review = await _check_outline_drift(
+                            task, await get_writing_sections(task_id), section_id,
+                            section_now["heading"], final_content, previous_content=baseline,
+                        )
+                    except Exception as exc:
+                        logger.warning("大纲检查失败（%s），不影响确认", type(exc).__name__)
+            # Remember even a skipped/rejected review so toggling confirmation cannot
+            # rerun it. A concurrent edit or unconfirm invalidates an in-flight result.
+            if not await record_outline_review_baseline(
+                section_id, task_id, final_content, section_now.get("sub_outline"),
+            ):
+                outline_review = None
 
     return {"success": True, "heading_synced": heading_synced, "outline_review": outline_review}
 
@@ -1044,110 +1048,84 @@ async def upload_section_image(
     return {"image_url": "/" + relative_path, "marker_text": marker_text}
 
 
-_OUTLINE_DRIFT_PROMPT_TMPL = """你是长文写作的大纲维护助手。下面是一篇正在分段撰写的文章，包含大纲全文，以及目前每一章节的真实状态（已经写出正文的章节，用真实内容代表该章节；还没写的章节，用它当前的大纲片段代表）。
+_OUTLINE_DRIFT_PROMPT_TMPL = """你是当前章节的保守大纲维护助手。用户已确认正文；你的任务是判断旧细纲是否确实遗漏或违背了本次实质编辑，不是把正文重新归类成一份你偏好的历史/主题提纲。
 
 文章标题：{title}
-完整大纲：
-{outline}
+当前章节：{current_heading}
+已保存的本段细纲：
+{sub_outline}
 
-各章节当前状态：
-{sections_state}
+触发原因：{change_reason}
+上次确认/编辑前的完整正文：
+{previous_content}
 
-其中"{current_heading}"是刚刚生成完成的章节，请判断：结合已经真实写出的内容（包括可能被人工编辑过、和原大纲已经不完全一致的章节），当前的大纲是否需要调整才能准确反映文章实际的发展方向和已写内容？
+当前完整正文（这是唯一事实依据，含结尾，不得忽略末尾章节）：
+{current_content}
 
-要求：
-- 优先只调整"{current_heading}"自己的细纲；只有确有必要（比如已写内容改变了后续章节的走向、顺序或数量）才建议调整整体大纲。
-- 如果某个别的章节已经有正文，但它的细纲明显不再匹配这段正文的实际内容，请在"其它段落大纲回填"里指出——只改那个章节的大纲描述，不要改写它的正文。
-- 列出其它段落时，"标题"必须和上面给出的原文一字不差地复制，用于程序匹配，不要意译、不要改写、不要加书名号等多余字符。
-- 如果完全不需要调整，第一行直接写"需要调整：否"，后面的字段都写"无"。
+程序提取的实际小标题（必须逐字、按层级与顺序保留）：
+{headings}
 
-严格按以下格式输出，不要有多余的解释文字：
+规则：
+1. 默认不调整。措辞、局部事实细节、补充例证、文风变化不要求大纲改变。只有旧细纲已无法描述实际章节结构或核心主题时才建议更新；若旧细纲仍适用，回答否。
+2. 建议必须覆盖当前正文中所有 ### 及更深层小标题，标题原文、数量、层级、顺序完全不变；每个小标题下只概括该节实际写到的内容。不能虚构、遗漏、合并或改名；尤其不能把篇幅靠后的章节丢掉。
+3. 不要重述当前章节的 ## 总标题，不修改其它章节，不提整体大纲，不回填其它章节。当前没有小标题时，不另造小标题。
+4. 回答是时必须提供可在当前正文中逐字找到的一段原文作为依据（12—400字），说明旧细纲为何不再适用。建议只是提案，不改变正文。
+
+严格输出以下字段，不加代码围栏：
 需要调整：是/否
-本段大纲建议：<"{current_heading}"新的细纲文本；不需要调整就写"无">
-整体大纲需要调整：是/否
-整体大纲建议：<完整的新大纲全文，含所有章节的 "## 标题" 和细纲；不需要调整就写"无">
-其它段落大纲回填：
-- 标题：<原文一字不差的标题> | 新大纲：<该章节新的细纲>
-（没有就整节写"无"）"""
+调整原因：<具体说明，或无>
+依据原文：<逐字复制的原文，不加引号，或无>
+本段大纲建议：
+<以实际 ### 小标题组织的细纲；不需要调整就写无>
+"""
+
+
+def _review_hash(text: str | None) -> str:
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
 
 
 async def _check_outline_drift(
-    task: dict, all_secs: list[dict], current_section_id: str, current_heading: str, current_content: str,
+    task: dict, all_secs: list[dict], current_section_id: str, current_heading: str,
+    current_content: str, previous_content: str | None = None,
 ) -> dict | None:
-    """段落定稿（点"确认"）时的一次性大纲一致性检查。
-
-    结合每个章节的真实状态（有内容的用真实内容代表，没内容的用它当前的大纲片段代表），
-    判断大纲是否需要调整来匹配已经写出/编辑过的实际内容。解析失败、模型判定不需要
-    调整、或调用异常，一律返回 None——这一步是可选的锦上添花，绝不能影响"确认"这个
-    动作本身已经生效的事实，调用方需要自己 try/except 包一层。
-
-    只在 patch_section 把 status 改成 confirmed 时触发（见该函数），不在生成/排版时跑：
-    生成本该是"照着大纲写"，AI 刚吐出来、用户还没看过的内容不该反过来倒逼大纲跟着改，
-    容易出现"AI 把细纲压缩成几句话就提议大纲大改"这种大幅改动、本末倒置的情况——只有
-    用户明确点"确认"、对这段内容定过稿之后，才值得让 AI 判断是否要跟进调整大纲。
-    """
-    state_parts = []
-    for s in all_secs:
-        if str(s["id"]) == current_section_id:
-            continue
-        if (s.get("content") or "").strip():
-            state_parts.append(f"## {s['heading']}\n[实际内容]\n{s['content'][:3000]}")
-        else:
-            state_parts.append(f"## {s['heading']}\n[大纲]\n{s.get('sub_outline') or '（无）'}")
-    state_parts.append(f"## {current_heading}\n[刚生成的内容]\n{current_content[:3000]}")
-
-    prompt = _OUTLINE_DRIFT_PROMPT_TMPL.format(
-        title=task.get("title", ""),
-        outline=task.get("outline", ""),
-        sections_state="\n\n".join(state_parts),
-        current_heading=current_heading,
-    )
-    resp = await client.aio.models.generate_content(
-        model=settings.generation_model, contents=prompt,
-        config=gtypes.GenerateContentConfig(max_output_tokens=8192),
-    )
-    text = resp.text or ""
-
-    m = re.search(r'需要调整[：:]\s*(是|否)', text)
-    if not m or m.group(1) != "是":
+    section = next((s for s in all_secs if str(s["id"]) == current_section_id), None)
+    if section is None:
         return None
-
-    def _extract(label: str, next_labels: list[str]) -> str | None:
-        if next_labels:
-            pattern = rf'{label}[：:]\s*\n?([\s\S]*?)(?=\n(?:{"|".join(next_labels)})[：:])'
-        else:
-            pattern = rf'{label}[：:]\s*\n?([\s\S]*)$'
-        mm = re.search(pattern, text)
-        val = mm.group(1).strip() if mm else ""
-        return None if (not val or val == "无") else val
-
-    section_suggestion = _extract("本段大纲建议", ["整体大纲需要调整"])
-    overall_needed_m = re.search(r'整体大纲需要调整[：:]\s*(是|否)', text)
-    overall_suggestion = None
-    if overall_needed_m and overall_needed_m.group(1) == "是":
-        overall_suggestion = _extract("整体大纲建议", ["其它段落大纲回填"])
-
-    retrofits = []
-    heading_to_id = {s["heading"]: str(s["id"]) for s in all_secs}
-    retro_block = _extract("其它段落大纲回填", [])
-    if retro_block:
-        for line in retro_block.splitlines():
-            line = line.strip().lstrip("-").strip()
-            mm = re.match(r'标题[：:]\s*(.+?)\s*\|\s*新大纲[：:]\s*(.+)$', line)
-            if not mm:
-                continue
-            h, new_sub = mm.group(1).strip(), mm.group(2).strip()
-            sid = heading_to_id.get(h)
-            if sid and sid != current_section_id:
-                retrofits.append({"section_id": sid, "heading": h, "new_sub_outline": new_sub})
-
-    if not section_suggestion and not overall_suggestion and not retrofits:
+    # Never truncate evidence: if a chapter is too large, skip optional advice.
+    if len(current_content) + len(previous_content or "") > 120000:
+        logger.info("章节过长，跳过自动大纲建议以避免截断原文")
+        return None
+    headings = "\n".join("#" * level + " " + heading for level, heading in markdown_headings(current_content))
+    prompt = _OUTLINE_DRIFT_PROMPT_TMPL.format(
+        title=task.get("title", ""), current_heading=current_heading,
+        sub_outline=section.get("sub_outline") or "（无）",
+        change_reason=outline_review_reason(previous_content, current_content) or "章节结构核对",
+        previous_content=previous_content or "（无）", current_content=current_content,
+        headings=headings or "（无小标题，不得另外编造）",
+    )
+    async with asyncio.timeout(60):
+        resp = await client.aio.models.generate_content(
+            model=settings.generation_model, contents=prompt,
+            config=gtypes.GenerateContentConfig(max_output_tokens=8192, temperature=0),
+        )
+    text = resp.text or ""
+    if not re.search(r"(?m)^需要调整[：:]\s*是\s*$", text):
+        return None
+    suggestion = re.search(r"(?m)^本段大纲建议[：:]\s*\n?([\s\S]+)$", text)
+    evidence = re.search(r"(?m)^依据原文[：:]\s*(.+)$", text)
+    reason = re.search(r"(?m)^调整原因[：:]\s*(.+)$", text)
+    if not suggestion or not evidence or not reason:
+        return None
+    local_outline = suggestion.group(1).strip()
+    quote = evidence.group(1).strip()
+    if not valid_local_outline(local_outline, current_content) or not (12 <= len(quote) <= 400) or quote not in current_content:
+        logger.info("丢弃大纲建议：小标题不匹配或依据无法在正文中核实")
         return None
     return {
-        "section_id": current_section_id,
-        "section_suggestion": section_suggestion,
-        "overall_suggestion": overall_suggestion,
-        "retrofits": retrofits,
+        "section_id": current_section_id, "section_suggestion": local_outline,
+        "overall_suggestion": None, "retrofits": [], "reason": reason.group(1).strip(),
+        "review_content_hash": _review_hash(current_content),
+        "review_sub_outline_hash": _review_hash(section.get("sub_outline")),
     }
 
 
@@ -1303,21 +1281,22 @@ async def apply_outline_review(
 ):
     """应用 _check_outline_drift 提出的大纲调整建议（检查本身由 patch_section 的确认动作触发）。
 
-    回填其它段落（retrofits）只改它们的 sub_outline，绝不碰 content/status——那些
-    段落的正文可能是人工编辑过的，内容永远以人工编辑为准，这里只是让大纲的描述
-    跟上已经写好的真实内容。
+    本段 scope 不应用其它段 retrofits。整体 scope 保留旧版协调/确认管线，
+    自动检查不产生整体建议；任何 scope 都不改写正文。
     """
     await _ensure_task_owner(task_id, user["id"])
-    if not await get_writing_section(section_id, task_id):
+    section = await get_writing_section(section_id, task_id)
+    if not section:
         raise HTTPException(status_code=404, detail="段落不存在")
-
-    for r in payload.retrofits:
-        sid = r.get("section_id")
-        if sid and sid != section_id:
-            await update_writing_section(sid, task_id, sub_outline=r.get("new_sub_outline", ""))
+    if payload.scope not in ("section", "overall"):
+        raise HTTPException(status_code=400, detail="scope 必须是 section 或 overall")
+    if ((payload.review_content_hash and payload.review_content_hash != _review_hash(section.get("content")))
+            or (payload.review_sub_outline_hash and payload.review_sub_outline_hash != _review_hash(section.get("sub_outline")))):
+        raise HTTPException(status_code=409, detail="正文或大纲已变更，这份建议已过期，请刷新后重新检查")
 
     if payload.scope == "section":
-        section = await get_writing_section(section_id, task_id)
+        if payload.section_suggestion is not None and not valid_local_outline(payload.section_suggestion, section.get("content") or ""):
+            raise HTTPException(status_code=400, detail="建议的小标题与当前正文不一致，未应用")
         await update_writing_section(
             section_id, task_id, sync_content_heading=True, sync_derived=False,
             sub_outline=(payload.section_suggestion if payload.section_suggestion is not None
@@ -1330,8 +1309,10 @@ async def apply_outline_review(
         await touch_section_generated_at(section_id, task_id)
         return {"success": True, "outline": outline_text, "toc": toc_text}
 
-    if payload.scope != "overall":
-        raise HTTPException(status_code=400, detail="scope 必须是 section 或 overall")
+    for r in payload.retrofits:
+        sid = r.get("section_id")
+        if sid and sid != section_id:
+            await update_writing_section(sid, task_id, sub_outline=r.get("new_sub_outline", ""))
 
     # scope == "overall"：复用已有的整篇大纲协调管线（标题重排/改名的对齐算法，以及
     # 现成的 >3 高风险归档确认网关）——一次 AI 提议的整体重写不该比人工编辑更值得信任，

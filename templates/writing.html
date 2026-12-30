@@ -1207,7 +1207,7 @@
     <a href="#!" class="modal-close" style="position:absolute;top:10px;right:16px;font-size:1.4rem;color:#9e9e9e;line-height:1;text-decoration:none;">×</a>
     <div class="modal-content" style="padding-bottom: 10px;">
         <h5>大纲可能需要跟进调整</h5>
-        <p style="color:#757575;font-size:13px">这段刚生成的内容和目前的大纲有出入，AI 给出了以下调整建议——只是建议，不选也不影响刚生成的内容。</p>
+        <p style="color:#757575;font-size:13px">当前段落已确认。检测到正文有实质变更，以下是基于完整正文和实际小标题的本段大纲建议；不采用也不会影响已保存正文。</p>
         <div id="outline-review-detail" style="font-size:13px"></div>
     </div>
     <div class="modal-footer">
@@ -1440,14 +1440,13 @@
         return true;
     }
 
-    // 段落生成完成后，若后端判定大纲该跟进调整（见 writing.py:_check_outline_drift），
-    // SSE 流末尾会带一个 outline_review 信号帧（generateSection() 里已经识别出来），
-    // 这里弹窗展示建议、等用户三选一。
+    // 确认时仅对实质变更作可选检查；只有通过正文小标题校验的建议才进入弹窗。
     let currentOutlineReview = null;
 
     function openOutlineReviewModal(review) {
         currentOutlineReview = review;
         const parts = [];
+        if (review.reason) parts.push('<p><b>建议原因：</b>' + escHtml(review.reason) + '</p>');
         if (review.section_suggestion) {
             parts.push('<b>本段大纲建议：</b><div style="white-space:pre-wrap;background:#fafafa;border:1px solid #eee;border-radius:4px;padding:8px;margin:4px 0 10px;max-height:160px;overflow-y:auto">' +
                 escHtml(review.section_suggestion) + '</div>');
@@ -1480,6 +1479,8 @@
                 section_suggestion: review.section_suggestion || null,
                 overall_suggestion: review.overall_suggestion || null,
                 retrofits: review.retrofits || [],
+                review_content_hash: review.review_content_hash || null,
+                review_sub_outline_hash: review.review_sub_outline_hash || null,
             }, extraPayload || {});
             const r = await fetch(`/writing/tasks/${TASK_ID}/sections/${review.section_id}/apply_outline_review`, {
                 method: 'POST',
@@ -2343,9 +2344,7 @@
             if (!r.ok) throw new Error(await r.text());
             const d = await r.json().catch(() => ({}));
             await loadSections(TASK_ID);
-            // 确认（非取消确认）时，后端可能顺带跑了一次和"生成"完全同一套的大纲
-            // 一致性检查（见 writing.py:patch_section）；有建议就复用同一个弹窗，
-            // 用户选"只调整本段"还是"调整整体"，和生成流程完全一致的处理方式。
+            // 后端比较持久化基线；重复确认、微调或无效建议均返回 null。
             if (newStatus === 'confirmed' && d.outline_review) {
                 openOutlineReviewModal(d.outline_review);
             } else {

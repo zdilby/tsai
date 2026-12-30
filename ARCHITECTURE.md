@@ -120,7 +120,7 @@ tsai/
 | `POST` | `/writing/tasks/{task_id}/generate_content` | SSE 流式生成/优化写作内容（含 RAG 参考资料检索）；大纲 ≥2 章节且总字数=0 或 ≥3000 时自动切换为**逐章节生成**（`use_sectional`），每章独立调用并携带前文尾部 1200 字作衔接提示 |
 | `POST` | `/writing/tasks/{task_id}/chat` | 写作 AI 对话（全文级）；AI 用 `[WRITING_UPDATE_START]...[WRITING_UPDATE_END]` 包裹修改后全文 |
 | `GET` | `/writing/tasks/{task_id}/sections` | 获取任务的全部分段（`writing_sections`，按 `section_index` 排序） |
-| `PATCH` | `/writing/tasks/{task_id}/sections/{section_id}` | 更新单个段落（heading/sub_outline/content/word_count_target/status）。只传 `content` 且没显式传 `heading` 时，若正文首行是 `## 新标题`，自动同步为该段新标题并重算任务的 outline/toc 派生文本（响应带 `heading_synced`），见十一.4.1。`status` 传 `confirmed`（即"确认"定稿）时，若别的段落已有内容，额外跑一次大纲一致性检查（`_check_outline_drift`，这是它**唯一**的触发点，生成/排版不再触发），响应带 `outline_review`（无建议为 `null`），见十一.4.2 |
+| `PATCH` | `/writing/tasks/{task_id}/sections/{section_id}` | 更新单个段落（heading/sub_outline/content/word_count_target/status）。只传 `content` 且没显式传 `heading` 时，若正文首行是 `## 新标题`，自动同步为该段新标题并重算任务的 outline/toc 派生文本（响应带 `heading_synced`），见十一.4.1。`status` 传 `confirmed`（即"确认"定稿）时，仅当相较确认基线有实质正文/结构变更时，额外跑一次本段大纲一致性检查（`_check_outline_drift`，这是它**唯一**的触发点，生成/排版不再触发），响应带 `outline_review`（无建议为 `null`），见十一.4.2 |
 | `POST` | `/writing/tasks/{task_id}/sections/{section_id}/generate` | SSE 流式生成单段内容（携带上一个已生成段落的**完整**正文作衔接，而不是摘要——内容可能被人工编辑过，衔接要看真实内容；已确认段落额外作为更高权重的风格参考），完成后段落状态置为 `draft`。**不跑大纲一致性检查**（该检查只在"确认"时跑，见十一.4.2）——生成/排版应该是"照着大纲写"，不该反过来擅自大改大纲 |
 | `POST` | `/writing/tasks/{task_id}/sections/{section_id}/apply_outline_review` | 应用一致性检查提出的大纲调整建议（`scope: "section"｜"overall"`），见十一.4.2 |
 | `POST` | `/writing/tasks/{task_id}/sections/{section_id}/dismiss_stale` | 只关闭该段的"⚠ 过期"提示（`touch_section_generated_at`），不改正文/heading/status，不触发任何大纲同步或一致性检查，见十一.4.2 |
@@ -331,6 +331,7 @@ content           TEXT DEFAULT ''              -- 该章节正文
 word_count_target INTEGER DEFAULT 0            -- 目标字数（0 = 按任务总字数/章节数均分）
 status            TEXT NOT NULL DEFAULT 'pending'  -- pending | draft | confirmed
 last_generated_at TIMESTAMPTZ
+outline_review_baseline TEXT               -- 上次确认的完整正文；确认时用于实质变更判断
 created_at        TIMESTAMPTZ DEFAULT NOW()
 updated_at        TIMESTAMPTZ DEFAULT NOW()
 ```
@@ -835,22 +836,13 @@ body (flex row, ≥993px)
 
 **已确认段落是更高权重的风格参考**：紧邻的上一段如果 `status == 'confirmed'`，`context_hint` 的措辞会换成"已被作者确认定稿，代表本文目前被认可的文字表达/语气/行文风格，请先仔细阅读这段定稿内容"，比普通草稿的"衔接依据"权重更高（`prev_section` 变量记录了上一段本身，不只是它的正文）。此外，**不限于紧邻段落**：所有其它 `confirmed` 的段落（排除紧邻上一段，避免正文在 prompt 里重复出现）会各自截断到 1500 字拼成一个独立的"作者已确认定稿的其它章节内容"参考块，插在 `_style_block`（风格技能手册/`style_req`）后面——只作风格参考，不要求承接。这几处都只读取 `status`，不修改任何数据，纯粹是 prompt 拼装层面的调整。
 
-**只在"确认"时跑，不在生成/排版时跑**（`_check_outline_drift`，`patch_section` 把 `status` 改成 `confirmed` 时触发）：仅当任务里还有别的段落已经有内容时才触发（第一段确认、没有可比对对象时跳过，省一次调用）。**这条检查原来是挂在 `generate_section_content` 上的**（生成一完成就跑），后来发现这样会让"生成"变成一个会大幅改写大纲的操作——AI 刚吐出来、用户还没看过的内容，反过来倒逼大纲跟着改，实测出现过"AI 把详细的分条大纲压缩成几句话就提议大纲大改"这种本末倒置的情况。改为只在用户明确点"确认"（对内容定过稿）之后才跑，语义上更合理：生成/排版应该是"照着大纲写"，不该反过来擅自改大纲；只有内容被人工认可为定稿后，才值得让 AI 判断这份定稿内容是否让大纲需要跟进调整。额外发起一次非流式 Gemini 调用：给模型看大纲全文 + 每个其它段落的当前状态（有内容的段落给**真实内容**、没内容的段落给它的 `sub_outline`）+ 刚生成的这段内容，要求按严格标签格式（沿用 `_READABILITY_PROMPT_TMPL` 一类的纯文本标签 + 正则提取的项目既有约定，不用 `response_mime_type=json`）判断大纲是否需要调整：
-```
-需要调整：是/否
-本段大纲建议：<...或"无">
-整体大纲需要调整：是/否
-整体大纲建议：<完整新大纲全文，或"无">
-其它段落大纲回填：
-- 标题：<原文一字不差> | 新大纲：<...>
-```
-prompt 明确要求"优先只给本段建议，非必要不提整体建议"、"回填标题必须逐字复制原文，不得意译"。解析失败/判定"否"/调用异常统统返回 `None`——这一步纯属锦上添花，绝不影响本次生成已经成功保存的正文，外层用 `try/except` 包一层。
+**确认不等于重新检查大纲**：新增 `writing_sections.outline_review_baseline` 保存确认基线。写正文时若无基线，先记录写入前的已保存正文；首次确认没有非空基线时只建立基线。以后确认先作确定性比较：正文相同、空白/Markdown 排版变化、局部措辞和细节补充不调用 AI；小标题数量/层级/顺序或主题发生实质变化，或正文变更同时达到 300 字且占本段 15%，才允许发起可选检查。确认后保存新基线，取消确认再确认不会重复检查；即使建议被取消、被校验拒绝或调用失败，也不反复弹窗。基线写回校验正文、细纲及 confirmed 状态，并发编辑时丢弃旧建议。
 
-**建议结果走普通 JSON 字段，不是 SSE 信号帧**：`patch_section`（`PATCH .../sections/{section_id}`，普通请求/响应，不是流式端点）在 `status` 改成 `confirmed` 且判定需要调整时，把 `_check_outline_drift` 的返回值原样放进响应体的 `outline_review` 字段（无建议为 `null`）。前端 `confirmSection()` 拿到响应后，`newStatus === 'confirmed' && d.outline_review` 才调用 `openOutlineReviewModal(d.outline_review)` 弹窗——和生成流程的 SSE 信号帧（曾经的做法，已移除）不同，这里就是一次普通请求里的一个字段，不涉及流式通道内"文本分片 vs 信号帧"的类型区分。`openOutlineReviewModal`/`applyOutlineReview`/`apply_outline_review` 接口本身是共用的，触发来源变了但应用建议的路径不变。
+**完整原文与本段范围**：`_check_outline_drift` 传当前段的完整正文、之前正文、现有细纲及程序提取的全部 `###`—`######` 小标题，不再截取前 3000 字。超过 120000 字的前后正文总量时跳过自动建议，禁止截断证据。模型调用限时 60 秒、temperature=0；默认不调整，仅在旧细纲不能描述实质变化时提案。自动检查只给本段建议，不再趁确认一段时扫描/回填其它段或重写全篇。
 
-**应用调整**（`POST .../sections/{section_id}/apply_outline_review`）：`retrofits`（顺带回填的其它段落）无论选哪个 scope 都会先应用，只改那些段落的 `sub_outline`、绝不碰它们的 `content`/`status`。`scope=section` 只更新当前段自己的 `sub_outline` 再调 `sync_task_derived_texts`；`scope=overall` 把模型给的完整新大纲丢给 `_parse_outline_sections` 解析后直接复用整套 `reconcile_writing_sections` 管线（十一.4.1）——不额外跳过它的 `>3` 高风险确认阈值，一次 AI 提议的整体重写不该比人工编辑更值得信任，若触发确认，前端复用同一个 `#modal-reconcile-confirm` 弹窗（`pendingOutlineReviewRetry` 和 `pendingReconcilePatch` 二选一，谁非空就是这次弹窗该重放谁）。整体大纲解析不出任何 `## ` 标题（模型输出格式跑偏）时直接 400，不调用 reconcile——避免把"清空所有段落"这种危险操作当成正常输入执行。
+**建议校验**：程序要求候选细纲的小标题原文、层级、数量和顺序与当前正文完全一致，且需提供 12—400 字可在当前正文逐字找到的依据。缺少小标题、改名、合并、顺序错误、无有效依据或空建议全部丢弃，不显示弹窗。用户提供的 `docs/old_edit.md` / `new_edit.md` 小标题一致、相似度约 96.9%，应跳过；旧逻辑截断 3000 字后丢失第 3315 字出现的“晋阳起兵到武德定鼎”，是建议遗漏唐初部分的重要原因。用户样本文档仅作本地复现，不提交。
 
-- **踩过的坑（`scope=overall` 漏了 `touch_section_generated_at`，导致"刚生成的这段反被标成过期"）**：`scope=section` 分支应用调整后会调 `touch_section_generated_at(section_id, task_id)`（注释里明确写了原因），但 `scope=overall` 分支只调了 `reconcile_writing_sections`（内部会调 `sync_task_derived_texts` 把 `outline_updated_at`/`toc_updated_at` 打成 `NOW()`）就直接返回，漏了这一步。后果：这次整体大纲重写明明是因为当前这段刚生成/编辑/确认的内容才触发的，`isSectionStale()` 却会把它判成"大纲改了、这段过期了"——对自己触发的变更倒打一耙。修复：`scope=overall` 分支在 `reconcile_writing_sections` 成功后也补一次 `touch_section_generated_at(section_id, task_id)`，只补触发这次重写的当前段，其它被这次重写改了 `sub_outline` 的段落该标"过期"继续标（提醒用户"计划变了，回头看看"是正确信号，不受这次修复影响）。
+**应用建议**：响应仍使用 `outline_review` JSON 字段，附建议原因和正文/细纲哈希；前端传回哈希，正文或细纲已变更则返回 409，不应用过期建议。`scope=section` 只修改当前段细纲、同步保存正文的标题并重建目录/大纲，忽略其它段 retrofits，不改任何正文/确认状态。应用入口也再次校验实际小标题。保留旧 `scope=overall` 接口及其解析、reconcile 高风险确认机制，自动检查不再产生整体提案。界面文案改为“当前段落已确认／正文有实质变更”，不再把人工编辑说成“刚生成”。
 
 **AI 面板与"放大段落"联动**：分段视图下，AI 对话面板/质量评估面板作用于当前放大的段落（`expandedSectionId`），而非全文；没有段落处于放大状态时，对话面板发送前提示、评估面板直接跳过不请求。切回全文视图后两者自动恢复为全文目标（判断逻辑在调用时读取 `viewMode`，无需额外状态同步）。"更新内容"按钮（全文一次性重新生成）在分段视图下点击会提示先"合并为全文"，而不是静默按全文大纲重新生成、丢弃分段草稿。
 

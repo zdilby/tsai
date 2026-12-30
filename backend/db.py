@@ -299,6 +299,7 @@ async def init_writing_tables():
         CREATE INDEX IF NOT EXISTS idx_writing_sections_task_id
         ON writing_sections(task_id, section_index)
     """)
+    await database.execute("ALTER TABLE writing_sections ADD COLUMN IF NOT EXISTS outline_review_baseline TEXT;")
 
     # --- writing_section_images：段落内"[配图：xxx]"标记对应的 prompt 草稿 + 最终上传图片 ---
     await database.execute("""
@@ -1390,7 +1391,7 @@ async def get_writing_sections(task_id: str) -> list[dict]:
 async def get_writing_section(section_id: str, task_id: str) -> dict | None:
     row = await database.fetch_one(
         """SELECT id, task_id, section_index, heading, sub_outline, content,
-                  word_count_target, status, last_generated_at, created_at, updated_at
+                  word_count_target, status, last_generated_at, outline_review_baseline, created_at, updated_at
            FROM writing_sections WHERE id = :sid AND task_id = :tid""",
         values={"sid": section_id, "tid": task_id},
     )
@@ -1699,11 +1700,27 @@ async def _update_writing_section_fields(section_id: str, task_id: str, fields: 
         values[key] = value
     if "content" in fields:
         sets.append("last_generated_at = NOW()")
+        # Keep the previous saved text until confirmation evaluates the actual delta.
+        sets.append("outline_review_baseline = COALESCE(outline_review_baseline, content)")
     sets.append("updated_at = NOW()")
     row = await database.fetch_one(
         f"""UPDATE writing_sections SET {', '.join(sets)}
             WHERE id = :sid AND task_id = :tid RETURNING id""",
         values=values,
+    )
+    return row is not None
+
+
+async def record_outline_review_baseline(
+    section_id: str, task_id: str, content: str, sub_outline: str | None,
+) -> bool:
+    """Advance the baseline only if the confirmed text/outline is still current."""
+    row = await database.fetch_one(
+        """UPDATE writing_sections SET outline_review_baseline = :content
+           WHERE id = :sid AND task_id = :tid AND status = 'confirmed'
+             AND content = :content AND sub_outline IS NOT DISTINCT FROM :sub_outline
+           RETURNING id""",
+        values={"sid": section_id, "tid": task_id, "content": content, "sub_outline": sub_outline},
     )
     return row is not None
 

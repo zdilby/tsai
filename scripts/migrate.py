@@ -13,6 +13,8 @@ from backend.db import database
 
 
 MIGRATIONS = [
+    ("writing_sections.outline_review_baseline",
+     "ALTER TABLE IF EXISTS writing_sections ADD COLUMN IF NOT EXISTS outline_review_baseline TEXT"),
     # upload_files 表：新增文件处理状态字段
     ("upload_files.status",
      "ALTER TABLE upload_files ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'pending'"),

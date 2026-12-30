@@ -56,7 +56,7 @@ class WritingSqlTests(unittest.IsolatedAsyncioTestCase):
             id TEXT PRIMARY KEY, task_id TEXT, section_index INT DEFAULT 0, heading TEXT DEFAULT '旧标题',
             sub_outline TEXT DEFAULT '', content TEXT DEFAULT '## 新标题\n保存的正文',
             word_count_target INT DEFAULT 0, status TEXT DEFAULT 'confirmed',
-            last_generated_at TIMESTAMPTZ DEFAULT NOW(), created_at TIMESTAMPTZ DEFAULT NOW(),
+            last_generated_at TIMESTAMPTZ DEFAULT NOW(), outline_review_baseline TEXT, created_at TIMESTAMPTZ DEFAULT NOW(),
             updated_at TIMESTAMPTZ DEFAULT NOW())""")
         await self.database.execute("INSERT INTO writing_tasks (id, user_id) VALUES ('task', 7)")
         await self.database.execute("INSERT INTO writing_sections (id, task_id) VALUES ('section', 'task')")
@@ -197,6 +197,69 @@ class WritingSqlTests(unittest.IsolatedAsyncioTestCase):
             events = "".join([item async for item in response.body_iterator])
         self.assertIn("[ERROR]", events)
         self.assertEqual((await db.get_writing_task("task", 7))["style_skills"], "")
+
+    async def test_confirm_toggle_without_edits_never_calls_review_model(self):
+        with patch.object(writing, "_check_outline_drift", new_callable=AsyncMock) as review:
+            for status in ("confirmed", "draft", "confirmed", "draft", "confirmed"):
+                result = await writing.patch_section("task", "section", writing.UpdateSectionRequest(status=status), {"id": 7})
+                self.assertIsNone(result["outline_review"])
+        review.assert_not_awaited()
+        section = await db.get_writing_section("section", "task")
+        self.assertEqual(section["outline_review_baseline"], section["content"])
+
+    async def test_small_edits_skip_review_and_survive_a_second_confirmation(self):
+        old = "## 旧标题\n### 小标题\n" + "作者已经确认的正文内容。" * 200
+        await self.database.execute(
+            "UPDATE writing_sections SET content=:text, outline_review_baseline=:text WHERE id='section'", {"text": old})
+        with patch.object(writing, "_check_outline_drift", new_callable=AsyncMock) as review:
+            await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="draft"), {"id": 7})
+            await writing.patch_section("task", "section", writing.UpdateSectionRequest(content=old + "仅增加几个字。"), {"id": 7})
+            await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="confirmed"), {"id": 7})
+            await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="draft"), {"id": 7})
+            await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="confirmed"), {"id": 7})
+        review.assert_not_awaited()
+
+    async def test_material_change_review_is_not_repeated(self):
+        old = "## 旧标题\n" + "甲" * 1500
+        new = "## 旧标题\n" + "乙" * 1500
+        await self.database.execute(
+            "UPDATE writing_sections SET content=:text, outline_review_baseline=:text WHERE id='section'", {"text": old})
+        with patch.object(writing, "_check_outline_drift", new_callable=AsyncMock, return_value=None) as review:
+            await writing.patch_section("task", "section", writing.UpdateSectionRequest(content=new, status="draft"), {"id": 7})
+            await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="confirmed"), {"id": 7})
+            await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="draft"), {"id": 7})
+            await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="confirmed"), {"id": 7})
+        review.assert_awaited_once()
+        self.assertEqual(review.call_args.kwargs["previous_content"], old)
+
+    async def test_local_review_does_not_update_other_sections_and_rejects_stale_proposals(self):
+        await self.database.execute("INSERT INTO writing_sections (id, task_id, sub_outline) VALUES ('other', 'task', '其它段的原细纲')")
+        await writing.apply_outline_review("task", "section", writing.ApplyOutlineReviewRequest(
+            scope="section", section_suggestion="当前段的新细纲", retrofits=[{"section_id": "other", "new_sub_outline": "不应写入"}]), {"id": 7})
+        self.assertEqual((await db.get_writing_section("other", "task"))["sub_outline"], "其它段的原细纲")
+        with self.assertRaises(writing.HTTPException) as error:
+            await writing.apply_outline_review("task", "section", writing.ApplyOutlineReviewRequest(
+                scope="section", section_suggestion="过期建议", review_content_hash=writing._review_hash("旧正文")), {"id": 7})
+        self.assertEqual(error.exception.status_code, 409)
+
+    @unittest.skipUnless(os.path.exists("docs/old_edit.md") and os.path.exists("docs/new_edit.md"), "user reproduction is local-only")
+    async def test_user_edit_files_through_save_and_reconfirm_routes(self):
+        from pathlib import Path
+        old = Path("docs/old_edit.md").read_text()
+        new = Path("docs/new_edit.md").read_text()
+        await self.database.execute(
+            "UPDATE writing_sections SET content=:text, outline_review_baseline=:text, heading=:heading WHERE id='section'",
+            {"text": old, "heading": db.section_heading_from_content(old)})
+        with patch.object(writing, "_check_outline_drift", new_callable=AsyncMock) as review:
+            await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="draft"), {"id": 7})
+            await writing.patch_section("task", "section", writing.UpdateSectionRequest(content=new), {"id": 7})
+            first = await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="confirmed"), {"id": 7})
+            await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="draft"), {"id": 7})
+            second = await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="confirmed"), {"id": 7})
+        review.assert_not_awaited()
+        self.assertIsNone(first["outline_review"])
+        self.assertIsNone(second["outline_review"])
+        self.assertEqual((await db.get_writing_section("section", "task"))["content"], new)
 
 
 if __name__ == "__main__":
