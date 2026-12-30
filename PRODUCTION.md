@@ -85,3 +85,9 @@ curl -sS -w '\nHTTP %{http_code}\n' \
 - 首选超时预算 180 秒，回退 120 秒；两个阶段串行，代理建议保留现有 360 秒读超时，确认 gunicorn worker 超时足以覆盖长请求。部署/重启前仍需检查上传、出图后台任务。
 - `CODEX_MODEL` 是共享配置，写作排版及本地 CodingAgent 也会读取；高推理强度只用于 AI 对话。Embedding 模型、向量维度与 RAG 用户隔离不变，无需数据库迁移或重建向量。
 - 中转须支持 Chat Completions 的 `reasoning_effort`、`max_completion_tokens` 和 function tools；不兼容时自动回退 Gemini。首选联网通过现有 Google Custom Search 配置，Gemini 回退保留 grounding。
+
+## 7. 段落标题与风格同步
+
+- 保存风格要求会同步尝试重新蒸馏，最长 90 秒；保持既有 360 秒请求超时配置。失败时新风格仍保存，旧手册失效，生成与对话使用最新原始要求，界面提供提示。
+- 无新增依赖、表或列，无需迁移、重建向量或调整环境变量。拉取后重启 Web 应用并强刷页面；历史标题不一致可通过再次确认或“只调整本段大纲”修复。更新不会批量重写历史正文。
+- 回归测试：`python -m unittest discover -s tests -v`；本地数据库临时表验证：`TSAI_TEST_DATABASE=1 python -m unittest discover -s tests -v`（强制回滚专用连接，不写用户数据）。

@@ -127,7 +127,7 @@ tsai/
 | `POST` | `/writing/tasks/{task_id}/sections/{section_id}/format` | 单段 Markdown 排版（同 Codex→Gemini 回退策略） |
 | `POST` | `/writing/tasks/{task_id}/sections/{section_id}/chat` | 单段 AI 对话，AI 用 `[SECTION_UPDATE_START]...[SECTION_UPDATE_END]` 包裹修改后该段内容 |
 | `GET` | `/writing/tasks/{task_id}/full_content` | 拼接所有 `draft`/`confirmed` 状态段落为完整正文（分段视图 → 全文视图），响应含 `skipped_headings`（未生成/非 draft-confirmed 的章节标题列表） |
-| `POST` | `/writing/tasks/{task_id}/distill_style` | SSE 流式：将风格描述 + 参考原文蒸馏为结构化「风格技能手册」（6 节：语气腔调/句式结构/词汇风格/叙事节奏/过渡衔接/结构模式），存入 `writing_tasks.style_skills`，后续生成自动注入并优先于 `style_req` |
+| `POST` | `/writing/tasks/{task_id}/distill_style` | SSE 流式：将风格描述 + 参考原文蒸馏为结构化「风格技能手册」（6 节：语气腔调/句式结构/词汇风格/叙事节奏/过渡衔接/结构模式），存入 `writing_tasks.style_skills`，后续生成与对话统一注入当前 `style_req` 及其派生手册，当前要求优先 |
 | `POST` | `/writing/tasks/{task_id}/evaluate` | SSE 流式质量评估 Pipeline（阅读检查 → 风格比对，串行执行，见十一.4） |
 | `GET` | `/writing/tasks/{task_id}/evaluations/latest` | 获取最近一次评估结果 |
 
@@ -298,7 +298,7 @@ outline         TEXT DEFAULT ''           -- 内容大纲；writing_sections 是
 outline_updated_at TIMESTAMPTZ            -- 大纲最近更新时间（驱动前端"过期"标记）
 toc             TEXT DEFAULT ''           -- 写作目录；同上，派生自各段 heading，不再是独立权威数据
 toc_updated_at  TIMESTAMPTZ               -- TOC 最近更新时间
-style_skills    TEXT DEFAULT ''           -- AI 蒸馏出的结构化「风格技能手册」，生成时优先于 style_req
+style_skills    TEXT DEFAULT ''           -- AI 蒸馏出的结构化「风格技能手册」，细化当前 style_req，不能覆盖当前要求
 style_skills_updated_at TIMESTAMPTZ
 style_source_text TEXT DEFAULT ''         -- 风格参考原文（来自 generate_style 的 URL/文件抓取），供蒸馏使用
 reference_files TEXT[] DEFAULT '{}'       -- 参考资料文件名列表（RAG 来源过滤）
@@ -815,9 +815,9 @@ body (flex row, ≥993px)
   - **阶段二·剩余项按原相对顺序配对为"改名"**：阶段一消费剩下的旧标题（仅限未 archived）和新标题，按各自相对顺序一一配对，`difflib.SequenceMatcher(...).ratio() >= 0.3` 判定为改名（heading 更新，content/status 原样保留），阈值以下当成两个独立事件（删除+新增）——加这道相似度闸门是为了防止把内容完全无关的新标题错配到旧段落上、静默"继承"旧段落已经写好的正文和 confirmed 状态，比误判成删除更隐蔽。
 - `backend/db.py:reconcile_writing_sections(task_id, new_headings, new_sub_outlines, confirm=False)`：目录/大纲保存的统一协调入口（取代旧的 `upsert_writing_sections`）。`new_sub_outlines=None` 表示只保存目录（不动 `sub_outline`）；传入列表表示保存大纲，连细纲一起同步。先只读比对：`deleted` 集合里 `status != 'pending'` 或 `content` 非空的行数（`risky_archive_count`）**超过 3** 时，若调用方未带 `confirm=True`，直接返回 `{needs_confirm:true, ...预览}` 不写库；否则真正执行 UPDATE/INSERT/归档，调用 `sync_task_derived_texts` 写回派生文本。改名/纯新增不计入风险计数——改名内容会保留、新增不会丢东西，只有真会让已有内容"消失"的删除才拦。和库内现状完全等价（无改名/归档/新建、顺序不变、sub_outline 不变）时直接跳过写库，避免误刷 `outline_updated_at`/`toc_updated_at` 触发所有段落的"过期"徽章。
 - `backend/db.py:sync_task_derived_texts(task_id)`：按 `section_index` 顺序读 `get_writing_sections`（已过滤 archived），拼出规范化 `toc`（`## {heading}` 每行一条）和 `outline`（`## {heading}\n{sub_outline}`，段落间空行），写回 `writing_tasks` 并刷新两个 `_updated_at` 时间戳。任何一次改变 heading/sub_outline/顺序/归档状态的操作后都要调它一次。
-  - **踩过的坑（真实事故）**：`sub_outline` 这一列在本方案上线前从来没被写入过（旧的 `upsert_writing_sections` 永远传空字符串），所以任何一个"还没做过一次大纲保存"的老任务，它名下所有段落的 `sub_outline` 全是空的——即便 `writing_tasks.outline` 里躺着一大段用户手写/AI 生成的详细大纲。`sync_task_derived_texts` 一旦在这种任务上被调用（哪怕只是保存目录、或单段改名），会把 `outline` 现场重建成"只剩标题、正文全部消失"。修复：`backend/db.py:backfill_missing_sub_outlines(task_id)` 在任何会触发 `sync_task_derived_texts` 的操作之前，先按标题把 `writing_tasks.outline` 里躺着的历史内容回填进对应段落的空 `sub_outline`（幂等，只填空的，不覆盖已有内容）——`reconcile_writing_sections` 一开始就调用它；`patch_section` 的改名分支必须在**改 heading 之前**调用（回填是按当前/旧标题去匹配现有 outline 文本，heading 一旦先改掉，那一行就再也找不到自己原来的内容了）。
+  - **踩过的坑（真实事故）**：`sub_outline` 这一列在本方案上线前从来没被写入过（旧的 `upsert_writing_sections` 永远传空字符串），所以任何一个"还没做过一次大纲保存"的老任务，它名下所有段落的 `sub_outline` 全是空的——即便 `writing_tasks.outline` 里躺着一大段用户手写/AI 生成的详细大纲。`sync_task_derived_texts` 一旦在这种任务上被调用（哪怕只是保存目录、或单段改名），会把 `outline` 现场重建成"只剩标题、正文全部消失"。修复：`backend/db.py:backfill_missing_sub_outlines(task_id)` 在任何会触发 `sync_task_derived_texts` 的操作之前，先按标题把 `writing_tasks.outline` 里躺着的历史内容回填进对应段落的空 `sub_outline`（幂等，只填空的，不覆盖已有内容）——`reconcile_writing_sections` 一开始就调用它；`update_writing_section` 的改名分支必须在**改 heading 之前**调用（回填是按当前/旧标题去匹配现有 outline 文本，heading 一旦先改掉，那一行就再也找不到自己原来的内容了）。
 - `writing.py:patch_task`：`outline`/`toc` 都出现在同一次 PATCH（比如"保存设置"一次性提交了都改过的两者）时，**以 outline 为准**（信息量更全，同时带 sub_outline），toc 原始文本不再单独处理。若解析不出任何 `## ` 标题（用户还在写没分章节的草稿），走"引导阶段"例外：原样存文本，不触发 reconcile，避免把随手写的笔记误判成"清空所有章节"。
-- `writing.py:patch_section`：只传 `content` 且未显式传 `heading` 时，正则匹配正文首行 `^##\s+(.+?)\s*$`，若解析出的标题和当前 `heading` 不同就一并更新（响应带 `heading_synced`），并调用一次 `sync_task_derived_texts`——单段改名是无歧义的 1:1 关系，不跑对齐算法、不触发确认阈值。
+- **统一标题同步**：`backend/db.py:update_writing_section` 在保存正文（手动、AI 生成、排版）时，读取首个非空行的 `## 标题`（兼容 BOM、前导空行和 Markdown 闭合井号），未显式提供 heading 时同步段落标题。单段身份不变，改名前先按旧标题回填历史细纲，再在事务内重建目录/大纲并刷新本段时间戳。`patch_section` 的 `heading_synced` 仅用于前端刷新，不再承担独立同步实现。确认也会按已保存正文修复历史标题不一致；“只调整本段大纲”同样同步当前标题，再批量重建派生文本，不修改正文、段落 ID 或确认状态。前端重载分段时刷新目录/大纲及时间戳，但保留未保存的设置草稿。
   - **踩过的坑（改名把自己标成"过期"）**：`update_writing_section` 保存 content/heading 时会把这一段的 `last_generated_at` 打成 `NOW()`；紧接着 `sync_task_derived_texts` 又把 `outline_updated_at`/`toc_updated_at` 打成另一个 `NOW()`——两条先后执行的 SQL，第二个时间戳必然比第一个晚。前端 `isSectionStale()`（下方"过期"徽章）判断依据正是"大纲更新时间 > 本段最后生成时间"，于是刚改完标题的这一段会被自己这次编辑误标成"过期"。修复：`backend/db.py:touch_section_generated_at(section_id, task_id)` 在 `sync_task_derived_texts` 之后再把这一段的 `last_generated_at` 重新打一次 `NOW()`，确保它不早于刚刚一起更新的 outline/toc 时间戳。
 - 前端 `templates/writing.html`：`#modal-reconcile-confirm` 弹窗（仿 `#modal-del-writing` 样式）展示"识别为改名/将被归档/新增空段落"三组明细；`patchTaskWithReconcile()` 统一处理 PATCH 响应里的 `needs_confirm`（暂存 payload 到 `pendingReconcilePatch`、开弹窗），`btn-confirm-reconcile` 带上 `confirm_reconcile:true` 重新提交；`finishSettingsPatch()` 是 `btn-save-toc`/`btn-save-settings`/确认按钮共用的收尾（把 reconcile 返回的规范化 `outline`/`toc` 一起写回 `localSettings`/`savedSettings`——哪怕只编辑了其中一个，另一个也可能因顺序/改名同步而变化，必须两个都刷新，否则编辑框会显示过期内容、脏检查会误判）。
 
@@ -870,7 +870,9 @@ prompt 明确要求"优先只给本段建议，非必要不提整体建议"、"�
 
 - 输入来源二选一或都给：`style_req`（用户文字描述）+ `style_source_text`（`generate_style` 从 URL/上传文档抓取的参考原文，最多 6000 字，随 `task_id` 存入 `writing_tasks.style_source_text`）
 - 输出：结构化「风格技能手册」（6 节，每节 2-3 条可操作规则）——语气与腔调 / 句式结构 / 词汇风格 / 叙事节奏 / 过渡与衔接 / 结构模式
-- 存入 `writing_tasks.style_skills`；此后 `generate_content` / `generate_section_content` 都优先注入 `style_skills`（而非原始 `style_req`）
+- 存入 `writing_tasks.style_skills`；此后正文生成、大纲生成、全文/段落/配图 Prompt 对话和风格评估统一通过 `_writing_style_context` 注入当前 `style_req` 与 `style_skills`；当前风格要求始终优先，手册仅作细化
+
+**风格变更的一致性**：保存 `style_req` 后自动重蒸馏手册（90 秒上限）；`update_writing_task` 在同一条 SQL 内使变更前的旧手册及时间戳失效，参考原文变更也会使旧手册失效。新手册生成期间或失败时，所有调用均使用最新原始要求，不使用旧手册；界面显示结果并可手动重试。蒸馏写回同时比对原始风格和参考原文，期间有新编辑则丢弃旧结果；手动 SSE 蒸馏也使用相同校验，失败不显示“已保存”。无风格要求也无参考原文时清空手册。已有手册且风格未变不重复蒸馏。已确认章节只作为不与当前要求冲突的风格示例，避免历史文风覆盖新要求。该流程不自动改写已保存正文，无需数据库迁移。
 
 **质量评估 Pipeline**（`POST /evaluate`，可选 query 参数 `section_id`，SSE，两个 Agent 串联执行）：
 
@@ -883,7 +885,7 @@ Stage 1 — 阅读检查 Agent（始终执行）
   输出：0-100 评分 + 分段位置具体问题列表 + 1-2 句总结
 
 Stage 2 — 风格比对 Agent（仅当存在风格参考时执行：style_skills / style_req / style_source_text 任一非空）
-  参考素材优先级：style_skills > style_req，再叠加 style_source_text 节选 + reference_files 的 RAG 片段
+  参考素材：当前 style_req（最高依据）+ 对应 style_skills，再叠加 style_source_text 节选 + reference_files 的 RAG 片段
   评估维度（各 0-100，四维平均为总分）：语气腔调匹配度 / 句式结构相似度 / 词汇风格一致性 / 叙事节奏吻合度
   输出：四维分项分析 + 3 条重点改进建议（附原文改法示例）
 

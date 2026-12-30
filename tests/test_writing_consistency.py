@@ -1,0 +1,203 @@
+"""Regression tests; optional SQL tests use connection-local temporary tables only.
+
+Run SQL coverage with TSAI_TEST_DATABASE=1 in the project's development environment.
+"""
+import asyncio
+import os
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from databases import Database
+
+import writing
+from backend import db
+from settings import settings
+
+
+class HeadingAndStyleTests(unittest.TestCase):
+    def test_first_markdown_heading(self):
+        for text in ("## 新标题\n正文", "\ufeff\n\n  ## 新标题 ##\n正文", "##\t新标题"):
+            self.assertEqual(db.section_heading_from_content(text), "新标题")
+        for text in ("### 小标题", "普通正文\n## 后面的标题", "", "```\n## 代码标题"):
+            self.assertIsNone(db.section_heading_from_content(text))
+
+    def test_shared_style_always_contains_current_requirement(self):
+        context = writing._writing_style_context({"style_req": "清晰克制", "style_skills": "短句规则"})
+        self.assertIn("清晰克制", context)
+        self.assertIn("短句规则", context)
+        self.assertIn("不得覆盖或违背当前要求", context)
+        self.assertEqual(writing._writing_style_context({}), "")
+
+
+@unittest.skipUnless(os.getenv("TSAI_TEST_DATABASE") == "1", "set TSAI_TEST_DATABASE=1 for temporary-table SQL tests")
+class WritingSqlTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        # unittest uses separate asyncio tasks for setup and test methods. A forced
+        # rollback connection keeps every query on the same temporary-table session.
+        self.database = Database(settings.database_url, force_rollback=True)
+        await asyncio.wait_for(self.database.connect(), timeout=10)
+        self.addAsyncCleanup(self.database.disconnect)
+        self.connection = self.database.connection()
+        await self.connection.__aenter__()
+        self.addAsyncCleanup(self.connection.__aexit__, None, None, None)
+        self.db_patch = patch.object(db, "database", self.database)
+        self.db_patch.start()
+        self.addCleanup(self.db_patch.stop)
+        await self.database.execute("""CREATE TEMP TABLE writing_tasks (
+            id TEXT PRIMARY KEY, user_id INT, session_id TEXT DEFAULT 'session', title TEXT DEFAULT '任务',
+            word_count INT DEFAULT 0, style_req TEXT DEFAULT '旧风格', content_req TEXT DEFAULT '',
+            outline TEXT DEFAULT '## 旧标题\n历史细纲', toc TEXT DEFAULT '## 旧标题',
+            outline_updated_at TIMESTAMPTZ, toc_updated_at TIMESTAMPTZ,
+            style_skills TEXT DEFAULT '旧手册', style_skills_updated_at TIMESTAMPTZ DEFAULT NOW(),
+            style_source_text TEXT DEFAULT '', reference_files JSONB DEFAULT '[]',
+            created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW())""")
+        await self.database.execute("""CREATE TEMP TABLE writing_sections (
+            id TEXT PRIMARY KEY, task_id TEXT, section_index INT DEFAULT 0, heading TEXT DEFAULT '旧标题',
+            sub_outline TEXT DEFAULT '', content TEXT DEFAULT '## 新标题\n保存的正文',
+            word_count_target INT DEFAULT 0, status TEXT DEFAULT 'confirmed',
+            last_generated_at TIMESTAMPTZ DEFAULT NOW(), created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW())""")
+        await self.database.execute("INSERT INTO writing_tasks (id, user_id) VALUES ('task', 7)")
+        await self.database.execute("INSERT INTO writing_sections (id, task_id) VALUES ('section', 'task')")
+
+    async def test_content_write_syncs_heading_without_losing_legacy_outline(self):
+        await db.update_writing_section("section", "task", content="\n## 改后的标题\n新正文", status="draft")
+        section = await db.get_writing_section("section", "task")
+        task = await db.get_writing_task("task", 7)
+        self.assertEqual(section["heading"], "改后的标题")
+        self.assertEqual(section["sub_outline"], "历史细纲")
+        self.assertEqual(section["status"], "draft")
+        self.assertIn("## 改后的标题\n历史细纲", task["outline"])
+        self.assertEqual(task["toc"], "## 改后的标题")
+        self.assertGreaterEqual(section["last_generated_at"], task["outline_updated_at"])
+
+    async def test_confirmation_repairs_existing_mismatch(self):
+        with patch.object(writing, "_check_outline_drift", new_callable=AsyncMock) as review:
+            result = await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="confirmed"), {"id": 7})
+        section = await db.get_writing_section("section", "task")
+        self.assertEqual(section["heading"], "新标题")
+        self.assertEqual(section["content"], "## 新标题\n保存的正文")
+        self.assertEqual(result["heading_synced"]["new"], "新标题")
+        review.assert_not_awaited()  # No other chapter, no extra model call.
+
+    async def test_local_outline_review_repairs_title_preserves_body_and_status(self):
+        await writing.apply_outline_review("task", "section",
+            writing.ApplyOutlineReviewRequest(scope="section", section_suggestion="新的细纲"), {"id": 7})
+        section = await db.get_writing_section("section", "task")
+        task = await db.get_writing_task("task", 7)
+        self.assertEqual(section["heading"], "新标题")
+        self.assertEqual(section["sub_outline"], "新的细纲")
+        self.assertEqual(section["status"], "confirmed")
+        self.assertEqual(section["content"], "## 新标题\n保存的正文")
+        self.assertEqual(task["toc"], "## 新标题")
+        self.assertGreaterEqual(section["last_generated_at"], task["outline_updated_at"])
+
+    async def test_explicit_heading_is_respected_and_plain_text_is_not_a_title(self):
+        await db.update_writing_section("section", "task", content="普通正文", heading="指定标题")
+        self.assertEqual((await db.get_writing_section("section", "task"))["heading"], "指定标题")
+        await db.update_writing_section("section", "task", content="普通正文\n## 内文标题")
+        self.assertEqual((await db.get_writing_section("section", "task"))["heading"], "指定标题")
+
+    async def test_style_change_invalidates_old_handbook_atomically(self):
+        await db.update_writing_task("task", 7, style_req="新风格")
+        task = await db.get_writing_task("task", 7)
+        self.assertEqual(task["style_req"], "新风格")
+        self.assertEqual(task["style_skills"], "")
+        self.assertIsNone(task["style_skills_updated_at"])
+        self.assertFalse(await db.update_style_skills("task", "旧蒸馏结果", expected_style_req="旧风格", expected_source_text=""))
+        self.assertEqual((await db.get_writing_task("task", 7))["style_skills"], "")
+
+    async def test_source_change_also_invalidates_and_rejects_old_result(self):
+        await db.update_writing_task("task", 7, style_source_text="新参考原文")
+        self.assertFalse(await db.update_style_skills("task", "旧结果", expected_style_req="旧风格", expected_source_text=""))
+        self.assertEqual((await db.get_writing_task("task", 7))["style_skills"], "")
+
+    async def test_unchanged_style_keeps_handbook_without_model_call(self):
+        with patch.object(writing, "_style_handbook_chunks") as stream:
+            result = await writing._save_task_settings("task", 7, {"style_req": "旧风格"})
+        self.assertIsNone(result)
+        stream.assert_not_called()
+        self.assertEqual((await db.get_writing_task("task", 7))["style_skills"], "旧手册")
+
+    async def test_save_style_automatically_distills_and_chat_reads_it(self):
+        async def chunks(task):
+            self.assertEqual(task["style_req"], "新风格")
+            self.assertEqual(task["style_skills"], "")
+            yield "新手册"
+        with patch.object(writing, "_style_handbook_chunks", side_effect=chunks):
+            result = await writing.patch_task("task", writing.UpdateWritingTaskRequest(style_req="新风格"), {"id": 7})
+        self.assertEqual(result["style_distillation"]["status"], "ready")
+        with patch.object(writing, "save_message", new_callable=AsyncMock), \
+             patch.object(writing, "get_context", new_callable=AsyncMock, return_value=[]), \
+             patch.object(writing, "generate_writing_chat_reply", new_callable=AsyncMock, return_value="答复") as chat:
+            await writing.section_chat("task", "section", "怎样改写？", {"id": 7})
+        self.assertIn("新风格", chat.call_args.args[0])
+        self.assertIn("新手册", chat.call_args.args[0])
+        self.assertNotIn("旧手册", chat.call_args.args[0])
+
+    async def test_failed_or_empty_distillation_uses_new_raw_style(self):
+        async def failed(task):
+            yield "部分未完成的手册"
+            raise TimeoutError()
+        with patch.object(writing, "_style_handbook_chunks", side_effect=failed):
+            result = await writing._save_task_settings("task", 7, {"style_req": "新风格"})
+        task = await db.get_writing_task("task", 7)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(task["style_skills"], "")
+        self.assertIn("新风格", writing._writing_style_context(task))
+        self.assertNotIn("旧手册", writing._writing_style_context(task))
+
+    async def test_later_style_edit_wins_over_in_flight_distillation(self):
+        async def chunks(task):
+            await db.update_writing_task("task", 7, style_req="后来保存的风格")
+            yield "较早的结果"
+        with patch.object(writing, "_style_handbook_chunks", side_effect=chunks):
+            result = await writing._save_task_settings("task", 7, {"style_req": "先保存的风格"})
+        task = await db.get_writing_task("task", 7)
+        self.assertEqual(result["status"], "superseded")
+        self.assertEqual(task["style_req"], "后来保存的风格")
+        self.assertEqual(task["style_skills"], "")
+
+    async def test_clearing_style_cannot_revive_old_handbook(self):
+        with patch.object(writing, "_style_handbook_chunks") as stream:
+            result = await writing._save_task_settings("task", 7, {"style_req": ""})
+        self.assertEqual(result["status"], "cleared")
+        stream.assert_not_called()
+        self.assertEqual((await db.get_writing_task("task", 7))["style_skills"], "")
+
+    async def test_ai_generation_uses_current_style_and_syncs_its_title(self):
+        await db.update_writing_task("task", 7, style_req="新风格")
+        await db.update_style_skills("task", "新手册", expected_style_req="新风格", expected_source_text="")
+        async def chunks():
+            yield SimpleNamespace(text="## AI 新标题\n新正文")
+        with patch.object(writing.client.aio.models, "generate_content_stream", new_callable=AsyncMock,
+                          return_value=chunks()) as model:
+            response = await writing.generate_section_content("task", "section", {"id": 7})
+            async for _ in response.body_iterator:
+                pass
+        prompt = model.call_args.kwargs["contents"]
+        self.assertIn("新风格", prompt)
+        self.assertIn("新手册", prompt)
+        self.assertNotIn("旧手册", prompt)
+        self.assertEqual((await db.get_writing_section("section", "task"))["heading"], "AI 新标题")
+
+    async def test_formatter_title_is_synced(self):
+        with patch.object(writing, "_format_markdown_sync", return_value="## 排版新标题\n正文"):
+            await writing.format_section_content("task", "section", {"id": 7})
+        self.assertEqual((await db.get_writing_section("section", "task"))["heading"], "排版新标题")
+        self.assertEqual((await db.get_writing_task("task", 7))["toc"], "## 排版新标题")
+
+    async def test_manual_distillation_reports_stale_write_as_error(self):
+        async def chunks(task):
+            await db.update_writing_task("task", 7, style_req="更新的风格")
+            yield "过时手册"
+        with patch.object(writing, "_style_handbook_chunks", side_effect=chunks):
+            response = await writing.distill_style("task", {"id": 7})
+            events = "".join([item async for item in response.body_iterator])
+        self.assertIn("[ERROR]", events)
+        self.assertEqual((await db.get_writing_task("task", 7))["style_skills"], "")
+
+
+if __name__ == "__main__":
+    unittest.main()

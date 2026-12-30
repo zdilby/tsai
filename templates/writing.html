@@ -1356,6 +1356,15 @@
         });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(d.detail || '保存失败');
+        if (d.style_distillation) {
+            document.getElementById('eval-skills-display').innerHTML = '';
+            const status = d.style_distillation.status;
+            document.getElementById('eval-pipeline-status').textContent = status === 'ready'
+                ? '✅ 已按当前风格要求更新手册'
+                : status === 'failed' ? '手册更新失败，当前使用最新风格要求'
+                : status === 'cleared' ? '风格手册已清空' : '风格已再次变更，以最新保存版本为准';
+            if (status === 'failed') M.toast({html: escHtml(d.style_distillation.message), classes: 'orange', displayLength: 6000});
+        }
         if (d.needs_confirm) {
             pendingReconcilePatch = payload;
             renderReconcilePreview(d.reconcile_preview);
@@ -1389,7 +1398,8 @@
     // 共用的收尾逻辑：pending（needs_confirm）时原样把结果透传给调用方处理，
     // 否则把 reconcile 返回的规范化 outline/toc 写回、刷新过期时间戳、重载段落列表。
     async function finishSettingsPatch(payload) {
-        showBusy('保存中，正在同步目录/段落…');
+        showBusy(Object.prototype.hasOwnProperty.call(payload, 'style_req')
+            ? '正在保存风格并更新手册…' : '保存中，正在同步目录/段落…');
         try {
             const result = await patchTaskWithReconcile(payload);
             if (!result.ok) return result;
@@ -1397,6 +1407,7 @@
             const tr = await fetch(`/writing/tasks/${TASK_ID}`);
             if (tr.ok) {
                 const td = await tr.json();
+                renderStyleHandbook(td);
                 taskTimestamps = {
                     outline_updated_at: td.outline_updated_at || null,
                     toc_updated_at: td.toc_updated_at || null,
@@ -1504,6 +1515,7 @@
     }
 
     function loadSettingsFromTask(task) {
+        renderStyleHandbook(task);
         savedSettings = {
             title: task.title || '',
             word_count: task.word_count || 0,
@@ -1736,6 +1748,17 @@
             const r = await fetch(`/writing/tasks/${taskId}/sections`);
             if (!r.ok) return;
             sections = await r.json();
+            // AI generation/formatting can also change the first heading. Refresh
+            // derived settings without discarding unsaved edits in their dialogs.
+            const tr = await fetch(`/writing/tasks/${taskId}`);
+            if (tr.ok) {
+                const task = await tr.json();
+                for (const field of ['outline', 'toc']) {
+                    if (localSettings[field] === savedSettings[field]) localSettings[field] = task[field] || '';
+                    savedSettings[field] = task[field] || '';
+                }
+                taskTimestamps = {outline_updated_at: task.outline_updated_at || null, toc_updated_at: task.toc_updated_at || null};
+            }
         } catch (e) {
             sections = [];
         }
@@ -2500,6 +2523,12 @@
 
     // ---- Style Distillation ----
 
+    function renderStyleHandbook(task) {
+        const text = task.style_skills || '';
+        document.getElementById('eval-skills-display').innerHTML = text.trim()
+            ? `<div class="eval-report-title">当前风格技能手册</div><div class="eval-report-body">${escHtml(text)}</div>` : '';
+    }
+
     async function distillStyle() {
         if (!TASK_ID) { M.toast({html: '请先选择写作任务'}); return; }
         const btn = document.getElementById('btn-distill-style');
@@ -2515,6 +2544,7 @@
         let accumulated = '';
         try {
             await sseStream(`/writing/tasks/${TASK_ID}/distill_style`, 'POST', chunk => {
+                if (chunk.startsWith('[ERROR]')) throw new Error(chunk.slice(7).trim());
                 accumulated += chunk;
                 skillsEl.innerHTML = `
                     <div class="eval-report-title">风格技能手册（生成中）</div>
@@ -2527,6 +2557,7 @@
             M.toast({html: '风格技能手册已保存', classes: 'indigo'});
         } catch (e) {
             statusEl.textContent = '❌ 蒸馏失败：' + e.message;
+            skillsEl.innerHTML = '';
         } finally {
             btn.disabled = false;
             btn.textContent = '蒸馏风格';

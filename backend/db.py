@@ -1,6 +1,7 @@
 import difflib
 import json
 import os
+import re
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
@@ -1301,6 +1302,14 @@ async def update_writing_task(task_id: str, user_id: int, **kwargs) -> bool:
         else:
             sets.append(f"{key} = :{key}")
             values[key] = value
+    # Invalidate a derived handbook atomically with its source changes. Readers may
+    # use the new raw requirement while re-distillation runs, never the old handbook.
+    style_changes = [f"COALESCE({key}, '') IS DISTINCT FROM :{key}"
+                     for key in ("style_req", "style_source_text") if key in fields]
+    if style_changes and "style_skills" not in fields:
+        changed = " OR ".join(style_changes)
+        sets.append(f"style_skills = CASE WHEN {changed} THEN '' ELSE style_skills END")
+        sets.append(f"style_skills_updated_at = CASE WHEN {changed} THEN NULL ELSE style_skills_updated_at END")
     if "outline" in fields:
         sets.append("outline_updated_at = NOW()")
     if "toc" in fields:
@@ -1646,11 +1655,43 @@ async def sync_task_derived_texts(task_id: str) -> tuple[str, str]:
     return outline_text, toc_text
 
 
-async def update_writing_section(section_id: str, task_id: str, **kwargs) -> bool:
+def section_heading_from_content(content: str) -> str | None:
+    first = next((line for line in (content or "").lstrip("\ufeff").splitlines() if line.strip()), "")
+    match = re.match(r"^ {0,3}##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$", first)
+    return match.group(1).strip() if match else None
+
+
+async def update_writing_section(
+    section_id: str, task_id: str, *, sync_content_heading: bool = False,
+    sync_derived: bool = True, **kwargs,
+) -> bool:
     allowed = {"heading", "sub_outline", "content", "word_count_target", "status"}
     fields = {k: v for k, v in kwargs.items() if k in allowed}
     if not fields:
         return False
+    # All content writers (manual, AI generation, formatting) share the same heading
+    # sync. Confirmation and local outline review also repair legacy mismatches.
+    async with database.transaction():
+        rename = False
+        if "content" in fields or "heading" in fields or sync_content_heading or fields.get("status") == "confirmed":
+            old = await get_writing_section(section_id, task_id)
+            if not old:
+                return False
+            if "heading" not in fields:
+                heading = section_heading_from_content(fields.get("content", old.get("content", "")))
+                if heading:
+                    fields["heading"] = heading
+            rename = "heading" in fields and fields["heading"] != old["heading"]
+            if rename:
+                await backfill_missing_sub_outlines(task_id)
+        result = await _update_writing_section_fields(section_id, task_id, fields)
+        if result and rename and sync_derived:
+            await sync_task_derived_texts(task_id)
+            await touch_section_generated_at(section_id, task_id)
+        return result
+
+
+async def _update_writing_section_fields(section_id: str, task_id: str, fields: dict) -> bool:
     sets = []
     values = {"sid": section_id, "tid": task_id}
     for key, value in fields.items():
@@ -1722,14 +1763,22 @@ async def upsert_writing_section_image_file(section_id: str, marker_text: str, i
     )
 
 
-async def update_style_skills(task_id: str, skills_text: str, source_text: str | None = None) -> bool:
+async def update_style_skills(
+    task_id: str, skills_text: str, source_text: str | None = None, *,
+    expected_style_req: str | None = None, expected_source_text: str | None = None,
+) -> bool:
     sets = ["style_skills = :skills", "style_skills_updated_at = NOW()", "updated_at = NOW()"]
     values: dict = {"tid": task_id, "skills": skills_text}
     if source_text is not None:
         sets.append("style_source_text = :src")
         values["src"] = source_text
+    conditions = ["id = :tid"]
+    for column, expected in (("style_req", expected_style_req), ("style_source_text", expected_source_text)):
+        if expected is not None:
+            conditions.append(f"COALESCE({column}, '') = :expected_{column}")
+            values[f"expected_{column}"] = expected
     row = await database.fetch_one(
-        f"UPDATE writing_tasks SET {', '.join(sets)} WHERE id = :tid RETURNING id",
+        f"UPDATE writing_tasks SET {', '.join(sets)} WHERE {' AND '.join(conditions)} RETURNING id",
         values=values,
     )
     return row is not None

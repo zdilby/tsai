@@ -33,9 +33,9 @@ from backend.db import (
     get_writing_section,
     reconcile_writing_sections,
     sync_task_derived_texts,
-    backfill_missing_sub_outlines,
     touch_section_generated_at,
     update_writing_section,
+    section_heading_from_content,
     delete_writing_section,
     get_writing_section_images,
     upsert_writing_section_image_prompt,
@@ -57,6 +57,18 @@ _FORMAT_SYSTEM = (
     "5. 直接输出排版后的 Markdown，不加任何说明或注释"
 )
 _FORMAT_CHUNK_SIZE = 2200
+
+
+def _writing_style_context(task: dict) -> str:
+    """Use the same current requirement and derived rules for writing and chat."""
+    requirement = (task.get("style_req") or "").strip()
+    handbook = (task.get("style_skills") or "").strip()
+    parts = []
+    if requirement:
+        parts.append(f"【当前风格要求（以此为准）】\n{requirement}")
+    if handbook:
+        parts.append(f"【风格技能手册（细化当前要求，不得覆盖或违背当前要求）】\n{handbook}")
+    return "\n" + "\n\n".join(parts) + "\n" if parts else ""
 
 
 def _split_for_format(text: str) -> list[str]:
@@ -400,14 +412,15 @@ async def patch_task(task_id: str, payload: UpdateWritingTaskRequest, user: dict
             data["toc"] = payload.toc
 
     if reconcile_result is not None and reconcile_result["needs_confirm"]:
-        if data:
-            await update_writing_task(task_id, user["id"], **data)
-        return {"success": False, "needs_confirm": True, "reconcile_preview": reconcile_result}
+        style_result = await _save_task_settings(task_id, user["id"], data) if data else None
+        return {"success": False, "needs_confirm": True, "reconcile_preview": reconcile_result,
+                "style_distillation": style_result}
 
+    style_result = None
     if data:
-        await update_writing_task(task_id, user["id"], **data)
+        style_result = await _save_task_settings(task_id, user["id"], data)
 
-    resp = {"success": True}
+    resp = {"success": True, "style_distillation": style_result}
     if reconcile_result is not None:
         resp["reconcile"] = reconcile_result
     return resp
@@ -518,7 +531,7 @@ async def generate_outline(task_id: str, user: dict = Depends(require_write_acce
         f"请为以下写作任务生成详细的内容大纲（Markdown 格式，使用 ## 和 ### 层级）：\n"
         f"标题：{task['title']}\n"
         f"字数要求：{task['word_count']}字（0 表示不限）\n"
-        f"风格要求：{task['style_req']}\n"
+        f"{_writing_style_context(task)}"
         f"内容要求：{task['content_req']}\n"
         f"只输出大纲，不要任何额外说明。"
     )
@@ -563,15 +576,9 @@ async def generate_content(task_id: str, user: dict = Depends(require_write_acce
     current_content = writing_content["content"] if writing_content else ""
     title = task["title"]
     word_count = task["word_count"]
-    style_req = task["style_req"]
     content_req = task["content_req"]
     outline = task["outline"]
-    style_skills = (task.get("style_skills") or "").strip()
-    style_block = (
-        f"\n【风格技能手册（优先遵照）】\n{style_skills}\n"
-        if style_skills else
-        f"\n风格：{style_req}\n" if style_req else ""
-    )
+    style_block = _writing_style_context(task)
 
     sections = _parse_outline_sections(outline) if outline else []
     use_sectional = len(sections) >= 2 and (word_count == 0 or word_count >= 3000)
@@ -732,7 +739,7 @@ async def writing_task_chat(
         f"## 写作任务\n"
         f"标题：{task['title']}\n"
         f"字数要求：{task['word_count']}字\n"
-        f"风格：{task['style_req']}\n"
+        f"{_writing_style_context(task)}"
         f"内容要求：{task['content_req']}\n"
         f"大纲：\n{task['outline']}"
         f"{content_block}"
@@ -826,7 +833,7 @@ async def generate_outline_from_toc(task_id: str, user: dict = Depends(require_w
     prompt = (
         f"请根据以下写作目录，为每个章节生成详细的内容大纲（使用 ## 和 ### Markdown 层级）：\n"
         f"文章标题：{task['title']}\n字数要求：{task['word_count']}字（0 表示不限）\n"
-        f"风格要求：{task['style_req']}\n内容要求：{task['content_req']}\n\n"
+        f"{_writing_style_context(task)}内容要求：{task['content_req']}\n\n"
         f"写作目录：\n{task['toc']}\n\n仅输出完整的 Markdown 大纲，不加任何额外说明。"
     )
 
@@ -869,36 +876,18 @@ async def patch_section(
     if not data:
         return {"success": True}
 
-    # 正文首行 "## 标题" 就是这个段落的标题——这本来就是生成时的既有约定（prompt
-    # 要求"直接输出含 ## 章节标题的完整章节"），这里补上"编辑正文时反向同步回
-    # heading 字段"这一环。只在调用方没有显式传 heading 时才自动推断，不覆盖
-    # 显式指定的值。单段改名是无歧义的 1:1 对应，不跑目录/大纲那套批量对齐算法，
-    # 也不触发"超过3个无法对应"的确认阈值。
+    # The DB writer synchronizes headings for every content entry point.
+    # Compute response metadata here so the editor also refreshes its settings.
     heading_synced = None
-    if "content" in data and "heading" not in data:
+    if ("content" in data or data.get("status") == "confirmed") and "heading" not in data:
         section = await get_writing_section(section_id, task_id)
         if not section:
             raise HTTPException(status_code=404, detail="段落不存在")
-        first_line = (data["content"].splitlines() or [""])[0]
-        m = re.match(r'^##\s+(.+?)\s*$', first_line)
-        if m:
-            new_heading = m.group(1).strip()
-            if new_heading and new_heading != section["heading"]:
-                # 必须在改 heading 之前回填：backfill 是按"当前（旧）标题"去匹配
-                # writing_tasks.outline 里的历史内容，heading 一旦先改掉，这一行
-                # 就再也找不到自己原来的细纲文本了（见 backfill_missing_sub_outlines 注释）。
-                await backfill_missing_sub_outlines(task_id)
-                data["heading"] = new_heading
-                heading_synced = {"old": section["heading"], "new": new_heading}
-
+        heading = section_heading_from_content(data.get("content", section.get("content", "")))
+        if heading and heading != section["heading"]:
+            heading_synced = {"old": section["heading"], "new": heading}
     if not await update_writing_section(section_id, task_id, **data):
         raise HTTPException(status_code=404, detail="段落不存在")
-    if heading_synced:
-        await sync_task_derived_texts(task_id)
-        # sync_task_derived_texts 把 outline_updated_at/toc_updated_at 打成了一个比
-        # 上面这次保存更晚的 NOW()——不重新戳一下本段的 last_generated_at，前端
-        # isSectionStale() 会把这次改名本身误判成"大纲改了、这段过期了"。
-        await touch_section_generated_at(section_id, task_id)
 
     # 用户点"确认"（定稿）时，顺带跑一次和"生成"完全同一套的大纲一致性检查
     # （_check_outline_drift）——手动编辑轮次越多，最终定稿内容离当初的 sub_outline
@@ -915,7 +904,7 @@ async def patch_section(
         if final_content.strip():
             all_secs = await get_writing_sections(task_id)
             other_have_content = any(
-                s["id"] != section_id and (s.get("content") or "").strip() for s in all_secs
+                str(s["id"]) != section_id and (s.get("content") or "").strip() for s in all_secs
             )
             task = await get_writing_task(task_id, user["id"]) if other_have_content else None
             if task:
@@ -1099,7 +1088,7 @@ async def _check_outline_drift(
     """
     state_parts = []
     for s in all_secs:
-        if s["id"] == current_section_id:
+        if str(s["id"]) == current_section_id:
             continue
         if (s.get("content") or "").strip():
             state_parts.append(f"## {s['heading']}\n[实际内容]\n{s['content'][:3000]}")
@@ -1228,8 +1217,8 @@ async def generate_section_content(
         # 文字风格，权重应该比一般的"上一段草稿"更高，明确提示模型先读一遍再动笔。
         context_hint = (
             f"\n上一段落《{prev_section['heading']}》已被作者确认定稿，代表本文目前被认可的"
-            f"文字表达、语气和行文风格——请先仔细阅读这段定稿内容，创作本章节时须与之保持"
-            f"风格统一、承接自然；如果它与上面\"完整大纲\"的描述有出入，以这段定稿内容为准："
+            f"文字表达、语气和行文风格——请先仔细阅读并自然衔接；文风仅参考其中符合当前风格要求的部分，"
+            f"若旧文风与当前风格要求冲突，以当前要求为准。事实衔接若与完整大纲有出入，以实际内容为准："
             f"\n{prev_full}"
         )
     elif prev_full:
@@ -1246,7 +1235,7 @@ async def generate_section_content(
     # 不需要通篇原文，避免章节数一多把 prompt 撑得过大。
     other_confirmed = [
         s for s in all_secs
-        if s["id"] != section_id
+        if str(s["id"]) != section_id
         and (not prev_section or s["id"] != prev_section["id"])
         and s.get("status") == "confirmed"
         and (s.get("content") or "").strip()
@@ -1258,16 +1247,12 @@ async def generate_section_content(
         )
         confirmed_style_hint = (
             f"\n以下是作者已确认定稿的其它章节内容，代表本文认可的文字表达、用词习惯、"
-            f"句式风格——创作本章节时须与之保持风格统一（不要求承接内容，只参考文风）："
+            f"句式风格——只参考其中符合当前风格要求的写法，冲突时以当前风格要求为准"
+            f"（不要求承接这些章节的内容）："
             f"\n{ref_block}\n"
         )
 
-    _skills = (task.get("style_skills") or "").strip()
-    _style_block = (
-        f"\n【风格技能手册（优先遵照）】\n{_skills}\n"
-        if _skills else
-        f"\n风格：{task['style_req']}\n" if task.get("style_req") else ""
-    )
+    _style_block = _writing_style_context(task)
     prompt = (
         f"请为以下写作任务创作指定章节内容（Markdown，直接输出含 ## 章节标题的完整章节）：\n"
         f"文章标题：{task['title']}{_style_block}{confirmed_style_hint}内容要求：{task['content_req']}\n"
@@ -1332,8 +1317,12 @@ async def apply_outline_review(
             await update_writing_section(sid, task_id, sub_outline=r.get("new_sub_outline", ""))
 
     if payload.scope == "section":
-        if payload.section_suggestion is not None:
-            await update_writing_section(section_id, task_id, sub_outline=payload.section_suggestion)
+        section = await get_writing_section(section_id, task_id)
+        await update_writing_section(
+            section_id, task_id, sync_content_heading=True, sync_derived=False,
+            sub_outline=(payload.section_suggestion if payload.section_suggestion is not None
+                         else section.get("sub_outline", "")),
+        )
         outline_text, toc_text = await sync_task_derived_texts(task_id)
         # sync_task_derived_texts 打了一个比这次改动更晚的 outline_updated_at/
         # toc_updated_at；不重新戳一下本段的 last_generated_at，isSectionStale()
@@ -1470,7 +1459,7 @@ async def section_chat(
     )
 
     prompt = (
-        f"## 写作任务\n标题：{task['title']}\n风格：{task['style_req']}\n内容要求：{task['content_req']}\n"
+        f"## 写作任务\n标题：{task['title']}\n{_writing_style_context(task)}内容要求：{task['content_req']}\n"
         f"## 当前章节：{section['heading']}\n章节大纲：{section.get('sub_outline', '')}"
         f"{content_block}{ref_files_block}{rag_block}{history_block}\n\n## 用户最新消息\n\n{message}"
     )
@@ -1533,7 +1522,7 @@ async def section_image_chat(
     )
 
     prompt = (
-        f"## 写作任务\n标题：{task['title']}\n风格：{task['style_req']}\n内容要求：{task['content_req']}\n"
+        f"## 写作任务\n标题：{task['title']}\n{_writing_style_context(task)}内容要求：{task['content_req']}\n"
         f"## 当前章节：{section['heading']}\n## 这处配图的需求描述：{marker_text}"
         f"{content_block}{rag_block}{history_block}\n\n## 用户最新消息\n\n{message}"
     )
@@ -1574,7 +1563,61 @@ _DISTILL_SYSTEM = """你是专业文体风格分析师。基于提供的材料�
 ## 结构模式
 - ...
 
+当前风格描述是最高依据；参考原文只提供不与当前描述冲突的写法示例。
 仅输出手册内容，不加任何说明或前言。"""
+
+
+async def _style_handbook_chunks(task: dict):
+    parts = []
+    if (task.get("style_req") or "").strip():
+        parts.append(f"【当前风格描述（最高依据）】\n{task['style_req']}")
+    if (task.get("style_source_text") or "").strip():
+        parts.append(f"【参考原文节选】\n{task['style_source_text'][:4000]}")
+    async with asyncio.timeout(90):
+        stream = await client.aio.models.generate_content_stream(
+            model=settings.generation_model, contents="\n\n".join(parts),
+            config=gtypes.GenerateContentConfig(system_instruction=_DISTILL_SYSTEM, max_output_tokens=4096),
+        )
+        async for chunk in stream:
+            if chunk.text:
+                yield chunk.text
+
+
+async def _store_current_style_handbook(task: dict, handbook: str) -> bool:
+    return await update_style_skills(
+        str(task["id"]), handbook,
+        expected_style_req=task.get("style_req") or "",
+        expected_source_text=task.get("style_source_text") or "",
+    )
+
+
+async def _save_task_settings(task_id: str, user_id: int, data: dict) -> dict | None:
+    previous = await get_writing_task(task_id, user_id) if "style_req" in data else None
+    if not await update_writing_task(task_id, user_id, **data):
+        raise HTTPException(status_code=404, detail="写作任务不存在")
+    if "style_req" not in data:
+        return None
+    task = await get_writing_task(task_id, user_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="写作任务不存在")
+    if (previous and previous.get("style_req") == task.get("style_req")
+            and (task.get("style_skills") or "").strip()):
+        return None
+    # The source update has already invalidated the old handbook in one SQL write.
+    # During generation or on failure every consumer uses the latest raw requirement.
+    if not (task.get("style_req") or "").strip() and not (task.get("style_source_text") or "").strip():
+        stored = await _store_current_style_handbook(task, "")
+        return {"status": "cleared" if stored else "superseded"}
+    try:
+        handbook = "".join([chunk async for chunk in _style_handbook_chunks(task)]).strip()
+        if not handbook:
+            raise ValueError("Empty style handbook")
+        stored = await _store_current_style_handbook(task, handbook)
+        return {"status": "ready" if stored else "superseded"}
+    except Exception as exc:
+        logger.warning("自动风格蒸馏失败（%s），使用当前风格要求", type(exc).__name__)
+        return {"status": "failed", "message": "风格已保存，手册更新失败；当前使用最新风格要求，可稍后重试蒸馏。"}
+
 
 _READABILITY_PROMPT_TMPL = """你是专业中文文章阅读体验评审师。请评审以下文章：
 
@@ -1622,36 +1665,20 @@ async def distill_style(task_id: str, user: dict = Depends(require_write_access)
     if not style_req and not source_text:
         raise HTTPException(status_code=400, detail="请先设置风格要求或通过 URL/文件生成风格描述")
 
-    parts = []
-    if style_req:
-        parts.append(f"【风格描述】\n{style_req}")
-    if source_text:
-        parts.append(f"【参考原文节选】\n{source_text[:4000]}")
-    user_content = "\n\n".join(parts)
-
-    config = gtypes.GenerateContentConfig(
-        system_instruction=_DISTILL_SYSTEM,
-        max_output_tokens=4096,
-    )
-    accumulated: list[str] = []
-
     async def gen_distill():
+        accumulated = []
         try:
-            stream = await client.aio.models.generate_content_stream(
-                model=settings.generation_model, contents=user_content, config=config,
-            )
-            async for chunk in stream:
-                if chunk.text:
-                    accumulated.append(chunk.text)
-                    yield _sse_chunk(chunk.text)
-        except Exception as e:
-            logger.exception("风格蒸馏失败: %s", e)
-            yield f"data: 蒸馏失败：{e}\n\n"
-            yield "data: [DONE]\n\n"
-            return
-        full_skills = "".join(accumulated)
-        if full_skills:
-            await update_style_skills(task_id, full_skills)
+            async for text in _style_handbook_chunks(task):
+                accumulated.append(text)
+                yield _sse_chunk(text)
+            handbook = "".join(accumulated).strip()
+            if not handbook:
+                raise ValueError("风格手册为空")
+            if not await _store_current_style_handbook(task, handbook):
+                raise ValueError("风格已在另一请求中更新，本次旧结果未保存，请重新蒸馏")
+        except Exception as exc:
+            logger.warning("手动风格蒸馏失败（%s）", type(exc).__name__)
+            yield _sse_chunk("[ERROR] 风格蒸馏未成功保存，请刷新后重试。")
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(
@@ -1718,10 +1745,9 @@ async def evaluate_content(task_id: str, section_id: Optional[str] = None, user:
         if has_style_ref:
             yield f"data: {json.dumps({'type':'stage','stage':'style','status':'running'}, ensure_ascii=False)}\n\n"
             ref_parts = []
-            if style_skills:
-                ref_parts.append(f"【风格技能手册】\n{style_skills}")
-            elif style_req:
-                ref_parts.append(f"【风格要求描述】\n{style_req}")
+            style_context = _writing_style_context(task)
+            if style_context:
+                ref_parts.append(style_context)
             if style_source:
                 ref_parts.append(f"【参考原文节选】\n{style_source[:2000]}")
             if rag_text:

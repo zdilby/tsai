@@ -87,7 +87,7 @@ class WritingChatTests(unittest.IsolatedAsyncioTestCase):
 class RouteRagTests(unittest.IsolatedAsyncioTestCase):
     async def test_all_three_chat_scopes_keep_user_filtered_rag_and_history(self):
         task = {"session_id": "writing-session", "reference_files": ["ref.pdf"], "title": "任务",
-                "style_req": "风格", "content_req": "要求", "word_count": 2000, "outline": "大纲"}
+                "style_req": "风格", "style_skills": "当前手册", "content_req": "要求", "word_count": 2000, "outline": "大纲"}
         section = {"heading": "章节", "content": "原正文", "sub_outline": "细纲"}
         from contextlib import ExitStack
         for route in (writing.writing_task_chat, writing.section_chat, writing.section_image_chat):
@@ -115,6 +115,8 @@ class RouteRagTests(unittest.IsolatedAsyncioTestCase):
                 prompt, rules = generate.call_args.args
                 self.assertIn("仅此用户可见的参考资料片段", prompt)
                 self.assertIn("上轮征询修改确认", prompt)
+                self.assertIn("当前手册", prompt)
+                self.assertIn("风格", prompt)
                 self.assertIn("获得同意后才可执行", rules)
                 self.assertEqual(save.await_count, 2)
 
