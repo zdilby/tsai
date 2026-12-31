@@ -6,7 +6,16 @@ import httpx
 from google.genai import types as gtypes
 
 from settings import client, logger, settings
+from backend.writing_limits import InputLimit, check_prompt, check
 from midware.tools import fetch_from_web
+
+
+class ChatReply(str):
+    """Provider metadata travels with just this request, including fallback."""
+    def __new__(cls, text, model, size, fallback=False, searches=0):
+        reply = super().__new__(cls, text)
+        reply.reference = dict(model=model, characters=size, fallback=fallback, searches=searches)
+        return reply
 
 
 _WEB_SEARCH = {
@@ -39,12 +48,14 @@ async def _codex_reply(prompt: str, system_instruction: str) -> str:
         for turn in range(4):
             body = {
                 "model": settings.codex_model,
-                "reasoning_effort": "high",
+                "reasoning_effort": settings.writing_reasoning_effort,
                 "messages": messages,
                 "max_completion_tokens": 65536,
             }
             if turn < 3:
                 body["tools"] = [_WEB_SEARCH]
+            payload = json.dumps([messages, body.get("tools", [])], ensure_ascii=False)
+            check_prompt(payload)
             resp = await hc.post(
                 settings.codex_base_url.rstrip("/") + "/chat/completions",
                 headers={"Authorization": f"Bearer {settings.codex_api_key}"},
@@ -65,7 +76,7 @@ async def _codex_reply(prompt: str, system_instruction: str) -> str:
                     query = args.get("query")
                     if fn["name"] != "web_search" or not isinstance(query, str) or not query.strip():
                         raise ValueError("Invalid writing chat search call")
-                    result = await fetch_from_web(query)
+                    result = await fetch_from_web(check("联网查询", query, 1000))
                     messages.append({"role": "tool", "tool_call_id": call["id"],
                                      "content": result or "搜索无结果或暂不可用，请明确告知无法核实。"})
                 continue
@@ -73,16 +84,24 @@ async def _codex_reply(prompt: str, system_instruction: str) -> str:
             if choice.get("finish_reason") != "stop" or not isinstance(answer, str) or not answer.strip():
                 # Never apply a truncated edit to an article.
                 raise ValueError("Incomplete writing chat response")
-            return answer
+            return ChatReply(answer, settings.codex_model, len(payload),
+                             searches=sum(m["role"] == "tool" for m in messages))
     raise ValueError("Writing chat returned no answer")
 
 
 async def generate_writing_chat_reply(prompt: str, system_instruction: str) -> str:
-    try:
-        return await _codex_reply(prompt, system_instruction)
-    except Exception as exc:
-        # Do not log exception bodies/URLs: relays may echo credentials or article content.
-        logger.warning("写作对话首选模型失败（%s），回退 Gemini", type(exc).__name__)
+    check_prompt(prompt, system_instruction)
+    if settings.writing_chat_provider == "codex":
+        try:
+            return await _codex_reply(prompt, system_instruction)
+        except InputLimit:
+            raise
+        except Exception as exc:
+            if settings.writing_fallback_provider != "gemini":
+                raise
+            logger.warning("写作对话首选模型失败（%s），回退 Gemini", type(exc).__name__)
+    elif settings.writing_chat_provider != "gemini":
+        raise ValueError("Unknown chat provider")
     async with asyncio.timeout(120):
         resp = await client.aio.models.generate_content(
             model=settings.generation_model,
@@ -93,6 +112,10 @@ async def generate_writing_chat_reply(prompt: str, system_instruction: str) -> s
                 max_output_tokens=65536,
             ),
         )
+        candidates = getattr(resp, "candidates", None)
+        if candidates and candidates[0].finish_reason != gtypes.FinishReason.STOP:
+            raise ValueError("Incomplete Gemini writing chat response")
         if not resp.text or not resp.text.strip():
             raise ValueError("Empty Gemini writing chat response")
-        return resp.text
+        return ChatReply(resp.text, settings.generation_model, len(prompt) + len(system_instruction),
+                         fallback=settings.writing_chat_provider == "codex")

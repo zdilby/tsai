@@ -41,6 +41,9 @@ class WritingChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["messages"][1]["content"], "资料片段及历史")
         self.assertIn("先确认再修改", body["messages"][0]["content"])
         self.assertIn("[SECTION_UPDATE_START]", answer)
+        self.assertEqual(answer.reference["model"], "gpt-6.1-sol")
+        self.assertFalse(answer.reference["fallback"])
+        self.assertGreater(answer.reference["characters"], 0)
         fallback.assert_not_awaited()
 
     async def test_search_results_returned_to_model(self):
@@ -54,6 +57,7 @@ class WritingChatTests(unittest.IsolatedAsyncioTestCase):
         messages = hc.post.call_args.kwargs["json"]["messages"]
         self.assertEqual(messages[-1], {"role": "tool", "tool_call_id": "search-1", "content": "来源链接及摘要"})
         self.assertEqual(answer, "根据搜索结果回答")
+        self.assertEqual(answer.reference["searches"], 1)
 
     async def test_failures_fall_back_with_same_rag_and_rules(self):
         bad_status = httpx.Response(503, request=httpx.Request("POST", "https://relay.example"))
@@ -75,7 +79,10 @@ class WritingChatTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(chat.settings, "codex_api_key", None), \
              patch.object(chat.client.aio.models, "generate_content", new_callable=AsyncMock,
                           return_value=SimpleNamespace(text="fallback")):
-            self.assertEqual(await chat.generate_writing_chat_reply("p", "s"), "fallback")
+            answer = await chat.generate_writing_chat_reply("p", "s")
+            self.assertEqual(answer, "fallback")
+            self.assertTrue(answer.reference["fallback"])
+            self.assertEqual(answer.reference["model"], "gemini-3-flash-preview")
 
     async def test_both_providers_fail(self):
         with patch.object(chat, "_codex_reply", new_callable=AsyncMock, side_effect=ValueError), \
@@ -98,6 +105,7 @@ class RouteRagTests(unittest.IsolatedAsyncioTestCase):
                 mock("get_writing_task", task)
                 mock("get_writing_content", {"content": "全文"})
                 mock("get_writing_section", section)
+                mock("get_writing_sections", [])
                 embedding = mock("get_embedding", [0.1, 0.2])
                 rag = mock("query_rag_by_files", [{"content": "仅此用户可见的参考资料片段"}])
                 save = mock("save_message")
@@ -108,7 +116,9 @@ class RouteRagTests(unittest.IsolatedAsyncioTestCase):
                     kwargs["section_id"] = "section"
                 if route == writing.section_image_chat:
                     kwargs.update(marker_text="配图位置", current_prompt="图片草稿")
-                self.assertEqual(await route(**kwargs), {"answer": "讨论答复"})
+                result = await route(**kwargs)
+                self.assertEqual(result["answer"], "讨论答复")
+                self.assertIn("scope", result["reference"])
                 owner.assert_awaited_once_with("task", 42)
                 embedding.assert_awaited_once()
                 rag.assert_awaited_once_with([0.1, 0.2], 42, ["ref.pdf"])

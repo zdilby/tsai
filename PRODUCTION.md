@@ -97,3 +97,28 @@ curl -sS -w '\nHTTP %{http_code}\n' \
 - 新增 `writing_sections.outline_review_baseline TEXT`。Web startup 的 `init_writing_tables()` 会幂等补列；也可在相同虚拟环境执行 `python -m scripts.migrate`。部署须重启 Web 应用，让补列完成后使用新版代码；无需重新生成正文或向量。
 - 老段落首次确认建立基线，不作追溯性重写；后续小改动或取消确认再确认不调用 AI。需要检查的实际变更使用完整正文，自动建议限定本段。
 - 强刷网页以加载新的弹窗文案和过期建议校验。数据库回归用强制回滚连接和临时表，不使用用户数据；`docs/old_edit.md`、`docs/new_edit.md` 是用户本地样本，不随代码提交。
+
+## 9. 正文模型、风格范文库与输入上限
+
+- 本节更新第 6 节中的模型适用范围。正文生成、对话、风格描述和手册蒸馏均默认使用兼容中转。服务器确认 `CODEX_MODEL=gpt-6.1-sol`、`GEMINI_TEXT_MODEL=gemini-3-flash-preview`，以及现有中转、Gemini 和 Redis 配置。中转须支持流式 Chat Completions、`reasoning_effort=high` 及正常的 `finish_reason=stop`。Web 和 Celery 使用一致的嵌入模型及维度，沿用现有依赖与文献向量。
+- 可选配置 `WRITING_GENERATION_PROVIDER`、`WRITING_CHAT_PROVIDER`、`WRITING_STYLE_PROVIDER` 默认均为 `codex`，可分别切换到 `gemini`。`WRITING_REASONING_EFFORT=high`，`WRITING_FALLBACK_PROVIDER=gemini`。排版继续使用原有回退逻辑。
+- 拉取代码后，在项目虚拟环境执行 `python -m scripts.migrate`，或由 Web 启动幂等建表。新增 `writing_tasks.style_library_version`、`writing_style_sources` 和 `writing_style_chunks`。确认 pgvector 可用，不需要重建已有向量。
+- 在没有进行中的上传、出图和写作任务时，通过 Supervisor 重启本项目 Web 和消费 `-Q tsai` 的 Celery worker。无需重启其他项目或 Beat。确认 worker 注册了 `index_writing_sample`，然后强刷页面。只有新增范文的索引依赖 worker。索引失败或等待超过十分钟，可在「风格要求」中重试。
+- 上线检查可用一篇测试范文验证索引完成、停用、重新启用和删除。旧风格原文不会自动纳入新库，长范文需重新添加。超限提示的 HTTP 413 应保留后端 JSON，代理如需允许 10 MB 上传，须额外预留 multipart 开销。
+
+## 10. 正文对话修改预览
+
+- Web 启动或 `python -m scripts.migrate` 幂等创建 `writing_chat_previews`。部署后重启 Web 并刷新已打开的写作页面。若同时部署第 9 节范文库改动，仍需重启对应 Celery worker。
+- 检查全文、段落对话均只生成预览，点击确认替换才写入。放弃、暂时关闭、直接回复「好的」均不保存。新预览覆盖相同目标的旧凭据，预览有效期 30 分钟。原文变化后重新请求修改。
+
+## 11. 全文与分段独立保存
+
+- 本项沿用既有全文版本号，无需新增数据库字段。前后端需同步部署，重启 Web 后刷新已打开的写作页面。先保留旧页面内未保存的草稿。旧页面提交全文缺少 `expected_version` 会被拒绝。
+- 用测试任务检查切换视图和取消合并均不改正文。确认合并后，全文应与按目录顺序拼接的已保存段落一致，分段状态不变。另一窗口若仍持有旧版本，提交时应提示冲突。
+
+## 12. 定稿学习、对话分区及版本校验
+
+- 此次变更与第 9 至 11 节一起上线。先保存正在编辑的草稿，避开进行中的生成、上传与出图任务。使用项目虚拟环境执行 `python -m scripts.migrate` 或先启动 Web 完成幂等初始化。新增 `messages` 的写作范围、参考、预览和处理结果字段及索引，`writing_tasks.author_habits`，`writing_sections.style_enabled/style_index_hash` 和 `writing_confirmed_chunks`、`writing_learning` 两张表。大表建索引建议安排维护窗口。
+- 通过 Supervisor 重启本项目 Web 和消费 `-Q tsai` 的 Celery worker，确认已注册 `learn_writing` 与 `index_writing_sample`。无需重启 Beat。Web 和 worker 使用相同的数据库、Redis、向量维度、嵌入及写作模型配置。刷新已打开的页面，旧版段落编辑缺少版本会被拒绝。
+- 历史未分区对话在「旧版记录」中查看，不推测归属。旧定稿在下一次合格确认时进入任务索引，也可从「风格要求」补建。不会启动全站付费回填。学习失败可重试，待核对规则默认不生效。
+- 用独立测试任务核对切换全文、两个段落及配图时的历史隔离，查看「本轮参考」的模型和材料。检查定稿索引、取消确认、规则勾选和版本恢复。确认另一窗口的旧稿无法覆盖已确认段落，未确认合并时全文不变。

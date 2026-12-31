@@ -110,23 +110,27 @@ tsai/
 | `PATCH` | `/writing/tasks/{task_id}` | 更新写作任务设置（title/word_count/style_req/content_req/outline/toc/reference_files，只发差异字段）。`outline`/`toc` 变更时走 `reconcile_writing_sections` 协调同步 `writing_sections`（`outline` 优先，见十一.4.1），可能返回 `{needs_confirm:true, reconcile_preview}` 而不落库，需带 `confirm_reconcile:true` 重新提交 |
 | `DELETE` | `/writing/tasks/{task_id}` | 删除写作任务 |
 | `GET` | `/writing/tasks/{task_id}/content` | 获取最新写作内容（+version 号） |
-| `POST` | `/writing/tasks/{task_id}/content` | 保存写作内容（版本化，保留最近 3 版） |
+| `POST` | `/writing/tasks/{task_id}/content` | 保存全文，必传 `content` 和 `expected_version`（首次为 0），冲突返回 409，保留最近 3 版 |
 | `POST` | `/writing/tasks/{task_id}/format_content` | 全文 Markdown 排版（Codex 优先，失败回退 Gemini，双失败保留原文），保存为新版本 |
 | `GET` | `/writing/files` | 获取当前用户所有已处理完成的文件（供参考资料选择） |
 | `POST` | `/writing/generate_style` | SSE 流式生成风格描述（从 URL 网页或上传文档提取文本，附 `task_id` 时保存原文供后续风格蒸馏） |
 | `GET` | `/writing/tasks/{task_id}/generate_outline` | SSE 流式生成内容大纲 |
 | `POST` | `/writing/tasks/{task_id}/generate_toc` | SSE 流式生成写作目录（TOC，5-10 条 `## ` 标题；有大纲则从大纲提炼，否则从任务设置生成） |
 | `POST` | `/writing/tasks/{task_id}/generate_outline_from_toc` | SSE 流式：由已保存的 TOC 反向生成逐章详细大纲 |
-| `POST` | `/writing/tasks/{task_id}/generate_content` | SSE 流式生成/优化写作内容（含 RAG 参考资料检索）；大纲 ≥2 章节且总字数=0 或 ≥3000 时自动切换为**逐章节生成**（`use_sectional`），每章独立调用并携带前文尾部 1200 字作衔接提示 |
-| `POST` | `/writing/tasks/{task_id}/chat` | 写作 AI 对话（全文级）；AI 用 `[WRITING_UPDATE_START]...[WRITING_UPDATE_END]` 包裹修改后全文 |
+| `POST` | `/writing/tasks/{task_id}/generate_content` | SSE 流式生成/优化写作内容（含 RAG 参考资料检索）；大纲 ≥2 章节且总字数=0 或 ≥3000 时自动切换为**逐章节生成**（已有正文需与章节匹配），每章独立调用并携带前文尾部 1200 字作衔接提示 |
+| `POST` | `/writing/tasks/{task_id}/chat` | 全文对话，可返回待确认预览 |
+| `POST` | `/writing/tasks/{task_id}/history` | 读取本任务全文、指定段落、配图或旧版历史，每页最多 60 条 |
+| `GET/POST` | `/writing/tasks/{task_id}/learning` | 获取定稿索引状态、候选习惯与版本，管理学习范围、提炼、审核和恢复 |
+| `POST` | `/writing/tasks/{task_id}/chat_previews/{preview_id}` | 确认或放弃全文、段落修改预览 |
 | `GET` | `/writing/tasks/{task_id}/sections` | 获取任务的全部分段（`writing_sections`，按 `section_index` 排序） |
-| `PATCH` | `/writing/tasks/{task_id}/sections/{section_id}` | 更新单个段落（heading/sub_outline/content/word_count_target/status）。只传 `content` 且没显式传 `heading` 时，若正文首行是 `## 新标题`，自动同步为该段新标题并重算任务的 outline/toc 派生文本（响应带 `heading_synced`），见十一.4.1。`status` 传 `confirmed`（即"确认"定稿）时，仅当相较确认基线有实质正文/结构变更时，额外跑一次本段大纲一致性检查（`_check_outline_drift`，这是它**唯一**的触发点，生成/排版不再触发），响应带 `outline_review`（无建议为 `null`），见十一.4.2 |
-| `POST` | `/writing/tasks/{task_id}/sections/{section_id}/generate` | SSE 流式生成单段内容（携带上一个已生成段落的**完整**正文作衔接，而不是摘要——内容可能被人工编辑过，衔接要看真实内容；已确认段落额外作为更高权重的风格参考），完成后段落状态置为 `draft`。**不跑大纲一致性检查**（该检查只在"确认"时跑，见十一.4.2）——生成/排版应该是"照着大纲写"，不该反过来擅自大改大纲 |
+| `PATCH` | `/writing/tasks/{task_id}/sections/{section_id}` | 更新单个段落（heading/sub_outline/content/word_count_target/status）。手动保存正文需传 `expected_revision`，没显式传 `heading` 时，若正文首行是 `## 新标题`，自动同步为该段新标题并重算任务的 outline/toc 派生文本（响应带 `heading_synced`），见十一.4.1。`status` 传 `confirmed`（即"确认"定稿）时，仅当相较确认基线有实质正文/结构变更时，额外跑一次本段大纲一致性检查（`_check_outline_drift`，这是它**唯一**的触发点，生成/排版不再触发），响应带 `outline_review`（无建议为 `null`），见十一.4.2 |
+| `POST` | `/writing/tasks/{task_id}/sections/{section_id}/generate` | SSE 生成本段，预算内提供前文衔接。校验状态和版本，成功写回草稿。仅确认时进行可选的大纲检查 |
 | `POST` | `/writing/tasks/{task_id}/sections/{section_id}/apply_outline_review` | 应用一致性检查提出的大纲调整建议（`scope: "section"｜"overall"`），见十一.4.2 |
 | `POST` | `/writing/tasks/{task_id}/sections/{section_id}/dismiss_stale` | 只关闭该段的"⚠ 过期"提示（`touch_section_generated_at`），不改正文/heading/status，不触发任何大纲同步或一致性检查，见十一.4.2 |
 | `POST` | `/writing/tasks/{task_id}/sections/{section_id}/format` | 单段 Markdown 排版（同 Codex→Gemini 回退策略） |
-| `POST` | `/writing/tasks/{task_id}/sections/{section_id}/chat` | 单段 AI 对话，AI 用 `[SECTION_UPDATE_START]...[SECTION_UPDATE_END]` 包裹修改后该段内容 |
-| `GET` | `/writing/tasks/{task_id}/full_content` | 拼接所有 `draft`/`confirmed` 状态段落为完整正文（分段视图 → 全文视图），响应含 `skipped_headings`（未生成/非 draft-confirmed 的章节标题列表） |
+| `POST` | `/writing/tasks/{task_id}/sections/{section_id}/chat` | 段落对话，可返回待确认预览 |
+| `GET` | `/writing/tasks/{task_id}/full_content` | 只读拼接已保存的非空草稿和已确认段落，返回正文、段数与 `skipped_headings` |
+| `POST` | `/writing/tasks/{task_id}/full_content` | 明确确认合并后，核对分段列表返回的有序 `merge_revision` 和全文版本，按目录顺序拼接并完整替换全文 |
 | `POST` | `/writing/tasks/{task_id}/distill_style` | SSE 流式：将风格描述 + 参考原文蒸馏为结构化「风格技能手册」（6 节：语气腔调/句式结构/词汇风格/叙事节奏/过渡衔接/结构模式），存入 `writing_tasks.style_skills`，后续生成与对话统一注入当前 `style_req` 及其派生手册，当前要求优先 |
 | `POST` | `/writing/tasks/{task_id}/evaluate` | SSE 流式质量评估 Pipeline（阅读检查 → 风格比对，串行执行，见十一.4） |
 | `GET` | `/writing/tasks/{task_id}/evaluations/latest` | 获取最近一次评估结果 |
@@ -300,6 +304,7 @@ toc             TEXT DEFAULT ''           -- 写作目录；同上，派生自�
 toc_updated_at  TIMESTAMPTZ               -- TOC 最近更新时间
 style_skills    TEXT DEFAULT ''           -- AI 蒸馏出的结构化「风格技能手册」，细化当前 style_req，不能覆盖当前要求
 style_skills_updated_at TIMESTAMPTZ
+style_library_version BIGINT DEFAULT 0   -- 有效范文集合版本，蒸馏回写时校验
 style_source_text TEXT DEFAULT ''         -- 风格参考原文（来自 generate_style 的 URL/文件抓取），供蒸馏使用
 reference_files TEXT[] DEFAULT '{}'       -- 参考资料文件名列表（RAG 来源过滤）
 created_at      TIMESTAMP DEFAULT NOW()
@@ -338,7 +343,7 @@ updated_at        TIMESTAMPTZ DEFAULT NOW()
 
 索引：`idx_writing_sections_task_id` on `(task_id, section_index)`
 
-**`writing_sections` 是唯一权威源，`writing_tasks.outline`/`toc` 是它的派生视图**——两个文本字段物理存在、可直接读取展示，但内容永远是 `sync_task_derived_texts()`（`backend/db.py`）按 `section_index` 顺序把各段重新拼接、写回的产物（`toc` 固定 `## {heading}` 每行一条；`outline` 固定 `## {heading}\n{sub_outline}`，段落间空行分隔），不是各自独立维护的自由文本。任何一次改变了 heading/sub_outline/顺序/归档状态的操作之后都会调它一次。详见十一.4.1「目录/大纲/段落三方同步」。`get_writing_sections()` 统一过滤掉 `archived` 行，所以段落列表、单段生成的衔接上下文、字数目标计算都不会看到已归档的段落。单段生成携带上一个已生成段落的**完整**正文做衔接提示（不再截断摘要，见十一.4.2）；`GET .../full_content` 拼接所有 `draft`/`confirmed` 段为完整正文（未生成的段落标题收集进 `skipped_headings` 一并返回），供"分段视图 ↔ 全文视图"切换。
+**`writing_sections` 是唯一权威源，`writing_tasks.outline`/`toc` 是它的派生视图**——两个文本字段物理存在、可直接读取展示，但内容永远是 `sync_task_derived_texts()`（`backend/db.py`）按 `section_index` 顺序把各段重新拼接、写回的产物（`toc` 固定 `## {heading}` 每行一条；`outline` 固定 `## {heading}\n{sub_outline}`，段落间空行分隔），不是各自独立维护的自由文本。任何一次改变了 heading/sub_outline/顺序/归档状态的操作之后都会调它一次。详见十一.4.1「目录/大纲/段落三方同步」。`get_writing_sections()` 统一过滤掉 `archived` 行，所以段落列表、单段生成的衔接上下文、字数目标计算都不会看到已归档的段落。单段生成在预算内使用上一非空段的已保存正文衔接，超出预算时保留结尾并提示；`GET .../full_content` 拼接所有 `draft`/`confirmed` 段为完整正文（未生成的段落标题收集进 `skipped_headings` 一并返回），仅供只读预览。切换视图不会触发正文写入或合并。
 
 ### `writing_evaluations`（多 Agent 质量评估，写作模块）
 
@@ -683,7 +688,10 @@ Cookie 安全属性：`httponly=True`，`secure=True`，`samesite="lax"`
 | `ANTHROPIC_API_KEY` | — | Claude API 密钥（仅 `agent_system/` 子系统使用） |
 | `CODEX_API_KEY` | — | 写作模块 Markdown 排版首选后端 + 作图模块图像生成共用（OpenAI 兼容端点密钥）；写作场景未配置则直接跳过，回退 Gemini |
 | `CODEX_BASE_URL` | — | Codex 兼容端点 base URL（写作排版 `/chat/completions`、作图模块 `/images/generations` 共用同一中转） |
-| `CODEX_MODEL` | `gpt-4o` | Codex 排版调用的模型名 |
+| `CODEX_MODEL` | `gpt-6.1-sol` | 正文、对话、风格及排版共享的中转模型 |
+| `WRITING_GENERATION_PROVIDER` / `WRITING_CHAT_PROVIDER` / `WRITING_STYLE_PROVIDER` | `codex` | 分别控制正文、对话、风格，可切换为 `gemini` |
+| `WRITING_REASONING_EFFORT` | `high` | 正文、对话、风格的中转推理强度 |
+| `WRITING_FALLBACK_PROVIDER` | `gemini` | Codex 异常回退，设为 `none` 关闭 |
 | `CODEX_IMAGE_MODEL` | `gpt-image-1` | 作图模块生成调用的模型名（与 `CODEX_MODEL` 独立配置；中转可能静默替换为其他底层模型，见十五） |
 | `CODEX_IMAGE_TIMEOUT` | `300` | 作图 images/generations、images/edits 调用的 httpx read 超时（秒）。中转出图慢，生产的 gunicorn `--timeout` / Nginx `proxy_read_timeout` 需 ≥ 此值，见 `PRODUCTION.md` |
 
@@ -713,9 +721,9 @@ Session 有三种状态：
 
 - **写作任务**：每个任务对应一条 `writing_tasks` 记录 + 一个绑定的 `is_writing_session` Session
 - **RAG 集成**：写作任务可选择参考文件列表，生成内容时仅从这些文件的知识库 chunk 中检索
-- **AI 对话修改**：`/writing/tasks/{id}/chat`（全文级，`writing.py` 独立实现，不复用 `/chat`），默认只讨论/答疑，仅在用户确认后才用 `[WRITING_UPDATE_START]...[WRITING_UPDATE_END]` markers 包裹新内容供前端抽取更新（详见下文"AI 对话面板"）；分段视图下对应 `/sections/{id}/chat`，markers 换成 `[SECTION_UPDATE_START]...[SECTION_UPDATE_END]`
+- **AI 对话修改**：全文与段落的聊天回复仅提供建议和预览，用户核对后点击确认替换才保存。正文生成仍直接保存。
 - **内容版本化**：每次保存写作内容都生成新版本，数据库保留最近 3 版
-- **两种写作粒度**：全文一次性生成/编辑（`outline` + `writing_contents`），或 TOC 驱动的分段生成/编辑（`toc` + `writing_sections`），两者共享同一份 `writing_tasks` 设置（标题/字数/风格/内容要求）
+- **两份独立正文**：全文保存在 `writing_contents`，各段正文保存在 `writing_sections`。两者共用同一任务的目录、大纲、风格、标题、字数、内容要求及参考资料。全文编辑不拆分回写，分段编辑、确认或修改共享设置不会重写全文。只有在分段页点击「合并为全文」并确认，才会将当时已保存的分段正文复制为新的全文版本。之后两边继续独立编辑。
 
 ### 前端布局（`templates/writing.html`）
 
@@ -757,22 +765,49 @@ body (flex row, ≥993px)
 - **段落沉浸编写（2026-11-27）**：桌面端（≥993px）仅在分段视图、已放大段落且已打开正文手动编辑浮窗（`sectionDraftEdit`）时，AI 面板左上显示 `<<`。点击记录当前 `writing-main` 宽度并给 body 加 `writing-focus`：隐藏 `writing-sidebar`，shell 占满可用屏幕；正文主列保持进入前宽度（窗口缩小时为 AI 列保留至少 300px），因此 `sections-container` 与 `section-edit-portal` 保持原宽，释放的侧栏空间全部交给 `writing-settings`；隐藏 `settings-panel`，AI 面板填满右列高度。左上固定 `>>` 可恢复布局与 `<<`。仅重新定位 portal，不重建 textarea，保留草稿、选择、滚动及未发送消息。取消/完成编辑、切换全文、编辑目标失效或窗口缩至移动布局时自动退出；配图编辑不显示入口，不持久化沉浸状态。 两个方向按钮共用30×30px白底白边、12px圆角和深色箭头；悬浮为浅暖灰底/边框，按下时略缩小，保留键盘焦点描边和减少动态效果支持。
 - **模型与回退（2026-11-27）**：全文、段落、配图 Prompt 三个对话入口统一调用 `backend/writing_chat.py:generate_writing_chat_reply()`。首选 `CODEX_API_KEY` / `CODEX_BASE_URL` 的 OpenAI 兼容 `/chat/completions`，模型读取 `CODEX_MODEL`（当前本地 `gpt-6.1-sol`），`reasoning_effort="high"`。接口异常、超时、空答复或截断答复自动回退 `GEMINI_TEXT_MODEL`（当前本地 `gemini-3-flash-preview`），保持相同 prompt 和确认规则；双失败返回原有 502。首选整个工具循环上限 180 秒，Gemini 回退上限 120 秒。
 - **RAG 与联网**：生成模型切换不改变 Embedding / pgvector 配置。各路由仍先用 `GEMINI_EMBED_MODEL` 生成查询向量，再通过 `query_rag_by_files(embedding, user_id, reference_files)` 按用户与文件过滤，组装参考片段、当前内容和对话历史后传给任一模型。首选模型可调用 `web_search` 函数，由服务端现有 Google Custom Search 执行（最多 3 轮、每轮最多 5 次）；Gemini 回退仍使用 Google Search grounding。搜索无结果时告知无法核实。
-- **共享配置影响**：`CODEX_MODEL` 同时被 Markdown 排版和本地开发工具读取；修改它也会改变这些调用的模型。右下角对话的 `high` 推理参数只在新对话适配层发送，不给其他功能自动添加。
+- **共享配置影响**：`CODEX_MODEL` 同时被 Markdown 排版和本地开发工具读取；修改它也会改变这些调用的模型。正文、对话和风格默认使用 `high` 推理，排版不额外添加。
 - `chatSessionId` 指向当前写作任务的绑定 Session；发送消息期间显示闪烁的 `···`占位气泡（复用主对话模块 `.dots`/`@keyframes blink` 样式），收到回复/出错后移除
 - 对话目标随 `viewMode` 实时切换：全文视图 → `POST /tasks/{id}/chat`；分段视图且有段落处于"放大"状态 → `POST /tasks/{id}/sections/{expandedSectionId}/chat`；分段视图但无放大段落 → 提示用户先放大一个段落，不发送请求
-- **讨论优先，修改需二次确认**：`writing.py:_chat_system_instruction()`（全文/分段共用同一套规则文本）要求模型默认只回答/讨论（含写作任务之外的一般性问题，通过 Google Search grounding tool 回答），仅当检测到用户明确的修改意图时才在本轮反问确认（"是否需要我将……修改为……？"），必须在**下一轮**用户给出肯定答复（参考 `get_context()` 拉取的最近对话历史判断）后才允许输出 `[WRITING_UPDATE_START]...[WRITING_UPDATE_END]` / `[SECTION_UPDATE_START]...[SECTION_UPDATE_END]` 标记；前端检测到标记才抽取新内容 → 全文走 `exitEditMode()` + 自动保存 + 排版，分段走 `PATCH .../sections/{id}` + `loadSections()` 刷新
-- **段落对话的持续语境（2026-11-27）**：`section_chat` 每次请求都加入专属系统指令，将提问、修改建议、细节/事实/措辞/风格追问默认理解为围绕当前放大段落的写作与打磨；以本轮章节标题、细纲、左侧已保存正文及任务要求为准，结合 RAG 片段或联网核实。仅在歧义影响回答时澄清，用户明确换话题时正常跟随；共享历史里的其他段落不视为当前目标。不读取编辑浮窗草稿，讨论不等于修改授权，保留先征询再执行的规则。该指令同时传给首选 GPT 和 Gemini 回退，全文/配图 Prompt 对话不受影响。
-- **对话历史持久化**：三个 chat 端点都会把用户提问和"剥离标记后的展示文本"（`_extract_chat_display()`，与前端渲染逻辑保持一致）存入 `messages` 表（`save_message`），刷新页面后 `loadChatHistory()` 从 `GET /messages/{session_id}` 拉取即可看到完整历史；全文与分段对话共享同一条任务 session 的历史，不做范围区分
+- **讨论优先，修改需二次确认**：正文聊天仅生成候选内容。后端 `backend/writing_previews.py` 检查标记是否配对、目标是否匹配，返回 `answer` 与可选的 `preview`。标记不回传给旧版前端，不通过聊天消息触发保存。图片提示词保持原有草稿流程。
+- **预览与写入**：`writing_chat_previews` 按任务和目标保留一条一次性确认凭据，含原版本摘要、候选正文摘要和到期时间。预览文本只随本次请求返回。同一目标的新预览替换旧凭据，30 分钟后过期。页面对照显示原文和建议稿，未保存草稿存在时禁止替换。暂时关闭可在当前页面重新打开，放弃则销毁凭据。
+- **保存规则**：确认接口校验写作权限、任务归属、目标、明确的布尔值、预览 ID、内容和原文版本。事务内锁定目标，已确认或归档的段落、过期或已用预览均拒绝修改。全文共用作者版本保存和评估流程，不自动排版改动预览结果。段落共用作者正文保存与标题同步逻辑，保存修改和段落定稿仍为两个操作。已保存的正文没有特殊来源标记。
+- **段落对话的持续语境（2026-11-27）**：`section_chat` 每次请求都加入专属系统指令，将提问、修改建议、细节/事实/措辞/风格追问默认理解为围绕当前放大段落的写作与打磨；以本轮章节标题、细纲、左侧已保存正文及任务要求为准，结合 RAG 片段或联网核实。仅在歧义影响回答时澄清，用户明确换话题时正常跟随；只读当前段落的对话历史。不读取编辑浮窗草稿，讨论不等于修改授权，保留先征询再执行的规则。该指令同时传给首选 GPT 和 Gemini 回退，全文/配图 Prompt 对话不受影响。
+- **对话范围**。同一任务保留一个 session。`messages.writing_scope` 按全文、段落 ID、段落 ID 与配图标记摘要区分。对话展示和模型历史使用相同范围。旧版无范围消息通过「旧版记录」只读分页查看，不参与新请求。切换目标时保留各自未发送的问题和本页预览，迟到的回复不进入另一目标。
+- **对话进展和参考**。`writing_preview` 关联一次性预览，`writing_decision` 记录采纳或放弃并进入同范围历史。消息的 `writing_reference` 保存本轮提供给模型的写作依据名称、选中片段的短摘录、缩减项、所请求模型、回退、输入字符和联网工具调用次数。首选计最后一次请求的消息及工具定义，回退计系统指令和提示正文。此处显示请求的模型名，不能验证中转内部实际路由。正文没有作者来源分类。
 
 ### 关键实现细节
 
 - **写作 Session 隔离**：`GET /sessions` 增加 `AND (is_writing_session = FALSE OR is_writing_session IS NULL)` 过滤，写作 session 不出现在对话页面
 - **SSE 流式输出**：写作模块所有流式端点（`generate_style`/`generate_outline`/`generate_content`/`generate_toc`/`generate_outline_from_toc`/分段 `generate`/`distill_style` 等）均返回 `StreamingResponse(media_type="text/event-stream")`；每个文本块经 `writing.py:_sse_chunk()` JSON 编码后再放入 `data: ...\n\n` 帧（而非裸文本拼接），避免模型输出中的换行符被前端按行解析的 SSE 逻辑误判为帧结束、导致内容截断；前端 `decodeSseData()` 对应解码，结束标志仍是 `data: [DONE]\n\n`
 - **参考资料 RAG 检索**：`backend/rag.py:query_rag_by_files(query_embedding, user_id, source_files)`——按 `user_id` 关联 `sessions` 表、跨该用户全部 session 检索，只按 `source_file` 过滤，不限定某一个 `session_id`。
-  - **踩过的坑（参考资料曾经从未真正生效过）**：写作模块"参考资料"选择器（`GET /writing/files` → `get_user_processed_files`）本来就是跨用户全部 session 聚合出的文件名列表，因为文件是在普通对话 session 里上传的；但写作任务自己有一个专属的 `is_writing_session=TRUE` session（`create_writing_task` 建的），这个 session 从来没有文件上传进去过。此前所有引用参考资料的地方（段落/全文生成、写作对话、段落对话、配图 prompt 对话/生成、风格评估）统一复用主对话的 `query_rag(session_id=写作任务自己的 session_id, source_files=...)`，`WHERE session_id = ...` 永远匹配不上文件实际所在的那个 session，检索结果永远是空列表——参考资料选了等于没选，且不报错、无感知。改用 `query_rag_by_files`（按 `user_id` 而非 `session_id` 过滤）修复。
+  - **踩过的坑（参考资料曾经从未真正生效过）**：写作模块"参考资料"选择器（`GET /writing/files` → `get_user_processed_files`）本来就是跨用户全部 session 聚合出的文件名列表，因为文件是在普通对话 session 里上传的；但写作任务自己有一个专属的 `is_writing_session=TRUE` session（`create_writing_task` 建的），这个 session 从来没有文件上传进去过。此前所有引用参考资料的地方（段落/全文生成、写作对话、段落对话、配图 prompt 对话/生成）统一复用主对话的 `query_rag(session_id=写作任务自己的 session_id, source_files=...)`，`WHERE session_id = ...` 永远匹配不上文件实际所在的那个 session，检索结果永远是空列表——参考资料选了等于没选，且不报错、无感知。改用 `query_rag_by_files`（按 `user_id` 而非 `session_id` 过滤）修复。
   - **写作/段落对话额外的坑**：`writing_task_chat`/`section_chat` 的 prompt 之前只在检索到片段时才提"参考资料片段"，从不把"设置了哪些参考资料文件"这个事实本身告诉模型——用户问"这次写作设置了什么参考资料"这类元问题，语义上检索不到任何实际内容片段，模型完全不知道任务配置了参考资料，只能编造模糊回答。修复：新增 `ref_files_block`，无条件列出已设置的文件名（不依赖检索是否命中），和检索到的片段分成两个独立小节。
 - **内容流式显示**：SSE 流式输出时用 `preview.textContent +=` 追加（安全），流完成后调用 `exitEditMode()` 渲染 Markdown
 - **联动同步动作的忙碌遮罩**：确认/取消确认段落、保存大纲/目录（含触发 reconcile）、应用大纲调整建议这几个动作都有明显的后端处理耗时（reconcile 的多次 SQL、`_check_outline_drift` 的一次非流式 Gemini 调用等），且之前点击期间界面无任何反馈、可重复点击。`showBusy()`/`hideBusy()`（`#writing-busy-overlay`，全视口遮罩 + Materialize 小号 spinner）包在共用的底层函数 `finishSettingsPatch`/`applyOutlineReview`/`confirmSection` 里，而不是分散在各个按钮的 click handler——所有调用方（弹窗内"确定"、外层"保存设置"、`#modal-reconcile-confirm` 的"确定继续"、大纲建议的两个应用按钮）自动获得一致的遮罩行为
+
+### 十一.3 正文生成、统一风格与输入上限
+
+- `backend/writing_provider.py` 为全文、段落、风格描述和技能手册提供异步流式生成。各入口默认读取 `CODEX_MODEL` 并发送高推理强度。正文每次首选和回退分别限时 180 秒、120 秒，风格分别为 55 秒、35 秒。空输出、异常、超时、未正常结束时回退 Gemini。目录、大纲、配图需求生成、评估与自动大纲检查仍使用 Gemini。
+- `writing.py:_prose_prompt` 统一组装创作与优化提示。旧正文和大纲章节一致时分章带上相应正文。若有前言或标题不匹配，改为在预算内整篇优化，避免遗漏。逐章衔接仅取本轮上一章最后 1200 字。
+- 页面收到原始 SSE 控制帧 `[CHAPTER]` 后保留前章，在 `[RESET]` 时只撤回当前尝试。生成失败发送 `[ERROR]` 提示，只有完整成功才使用正文。段落通过更新时间在事务内锁定校验后保存，全文界面必须收到 `[DONE]` 才提交。对话历史只在成功后写入，避免超限内容进入下一轮。
+- `backend/writing_style.py` 统一全文和段落的生成与对话。优先级依次为当前风格要求、技能手册、作者已核准的写作习惯、定稿范例、外部风格范文、当前行文上下文。定稿最多 4 个片段，各 850 字符，排除当前段、单独用于衔接的前文与全文中已包含的正文。前一非空段在生成时优先完整提供，对话时取末尾 1200 字符。未确认或停用学习的前文只用于衔接。
+- `backend/writing_limits.py` 按 Unicode 字符检查。当前段落 12000、全文 24000、全文最多 20 章、问题 4000、文献检索词 2000。最近对话最多 4000 字符，过长消息明确标记首尾节选，文献片段最多 5000 字符。最终单次输入最多 32000 字符，含系统指令，对话每轮追加联网结果后复检。逐章生成在启动前检查全部计划，包含衔接预留的累计提示词最多 120000 字符，按逻辑章节计一次，回退重试和向量检索另计。超限返回 HTTP 413，标明实际量与上限，不回退绕过。已保存的正文不因这些限制而截断。确认时可选的大纲检查超限只提示并跳过，不影响定稿。
+- `backend/writing_samples.py` 使用独立的 `writing_style_sources` 和 `writing_style_chunks`，前者按任务保存原文、启用和索引状态，后者按范文和位置保存片段、写作场景及 pgvector 向量。级联删除。检索时同时校验用户、任务和范文状态，不进入普通文献知识库。文献供事实查证，范文仅参考写法。
+- `GET/POST /writing/tasks/{task_id}/style_sources` 列表与添加，`GET .../{id}` 查看，`POST .../{id}/{enable|disable|delete|retry}` 管理。每任务最多 12 篇，单篇上限 10 MB 和 100000 字符，遵守账号更小的上传限额。网页或文件解析后完整存储。Celery 的 `index_writing_sample` 仅接收来源 ID 和任务批次 ID，通过 `tsai` 队列分块向量化。约 600–900 字符一块，重叠 100，单批最多 12 块。关键词识别背景、人物、军事、制度、过渡等场景，结合向量距离排序，最多 5 片段、4000 字符。失败或排队超过 10 分钟可重试，过期批次不能覆盖新结果。
+- 范文启停、删除或首次索引完成若改变有效来源，事务内递增 `writing_tasks.style_library_version` 并使过时手册失效。用户可点击「蒸馏风格」或保存要求重建。蒸馏使用已启用范文的首、中、尾代表性片段，合计最多 6200 字符。历史短文来源继续可用，不自动送入向量化服务。
+
+#### 十一.3.1 定稿样本与写作习惯
+
+- `backend/writing_learning.py` 只学习本任务已确认、启用、非空且在 12000 字符以内的分段正文。手动和预览确认后的改动处理一致，须再点击段落「确认」才参与学习。全文不重复入库。取消确认、归档或停用后立即排除，不清除基础风格手册。
+- Celery 任务 `learn_writing` 在 `tsai` 队列运行。相同定稿集合去重，新任务取代旧批次。复用范文分块与嵌入批次，每段在 `writing_confirmed_chunks` 按块摘要增量更新。检索核对用户、任务、状态、启用与内容版本，向量距离结合场景匹配；未建索引或检索失败时使用场景及章节位置。旧定稿可在风格设置补建索引。
+- `writing_learning` 保存任务状态、上次提炼的规范化文本基线、待核对候选及近 10 版已核准规则。首次自动提炼需要至少 3 个不同定稿且累计 8000 个有效字符。之后相对基线逐段计算实际变更，单段至少 300 字且占 15% 计入，满足 3 段或累计 8000 个变更字符后再次提炼。忽略标题、空白与常见排版符号。可以手动触发。
+- 每次最多从 12 段中取样，样本文字合计最多 12000 字符，提炼请求最多 20000 字符。仅保留能从指定原文逐字核对的证据。定稿变化后旧提案不能启用。「风格要求 → 定稿与写作习惯」支持逐项勾选、放弃、停用和恢复版本。只有明确启用的规则进入 `writing_tasks.author_habits`，上限 1500 字符。调整样本范围不撤销已核准的规则。
+
+#### 十一.3.2 对话与生成的输入控制
+
+- `backend/writing_context.py` 通过本地关键词确定事实核查、写法、跨章核对、追问或一般写作的参考顺序。段落对话提供有限目录、当前位置、前文末尾及下一段规划。明确跨章核对时额外选取最多两段只读节选。文献检索词单独压缩，原始问题不变。
+- 辅助材料按 26000 字符目标动态选择。正文、当前问题、明确要求与当前目标的大纲优先完整保留，硬上限 32000。对话的「本轮参考」可查看缩减情况，生成通过响应头 `X-Writing-Reduced` 提示。全文分章时先为所有章节核心内容和前文预留累计预算。阅读检查及风格比对也保留预算内完整正文。
+- 段落生成、排版、手动编辑和确认按钮携带打开时的 `updated_at` 作为 `expected_revision`。数据库事务锁定段落再核对，已确认和归档段落禁止写正文，取消确认须单独提交。生成和排版也在调用前检查状态。过期操作返回 409 或 SSE 失败提示。
 
 ### 十一.4 TOC / 分段写作系统
 
@@ -790,7 +825,7 @@ body (flex row, ≥993px)
        消失的标题归档而非删除，防止已生成内容被清空；标题复现则复活归档行）
 3.（可选）generate_outline_from_toc：由 TOC 反推逐章详细大纲，回填 outline 字段
 4. 每个 section 卡片独立操作：
-   ├─ generate：SSE 生成本段内容，携带"上一个已生成段落结尾 800 字"做衔接，完成后 status→draft
+   ├─ generate：SSE 生成本段内容，按预算携带上一非空段落正文做衔接，精简时提示，完成后 status→draft
    ├─ format：Codex→Gemini 排版（同全文排版逻辑）
    ├─ chat：段落级 AI 对话修改（[SECTION_UPDATE_START]标记，规则见上文"AI 对话面板"的"讨论优先，修改需二次确认"）
    ├─ 放大/缩小：内容预览右下角（与"目标字数"同一行）图标，`max-height` 在默认 220px 与不限之间切换；
@@ -803,8 +838,12 @@ body (flex row, ≥993px)
    │  "替换原文"才 PATCH 持久化（正文首行若是 `## 新标题` 会自动同步为本段标题，见十一.4.1），
    │  "取消替换"则整个丢弃
    └─ 手动切换 status：pending → draft → confirmed
-5. full_content：拼接所有 draft/confirmed 段落 → 完整正文（跳过的标题列入 skipped_headings）；
-   前端"合并为全文"点击时若已有全文内容会先 `confirm()` 提示"将完全替换、不可撤销"，确认后保存并自动触发排版+质量评估
+5. 分段视图「合并为全文」：有未保存的段落改动时先提示处理草稿。每次合并都先提示原有全文会丢失，
+   显示参与段数、跳过段数及前五个被跳过的标题。取消不发请求。确认后 POST full_content，传
+   confirmed=true、expected_version、section_revisions。服务端按序核对段落 ID、标题、状态、正文
+   的摘要，按目录顺序用空行连接已保存的非空 draft/confirmed 原文。无可合并内容时禁止覆盖。
+   全文保存时在任务锁内核对版本，过期操作返回 409。手动保存、生成和排版也校验版本。
+   成功后切换到全文并评估，不自动排版，不改变分段正文、确认状态和共享设置。
 ```
 
 #### 十一.4.1 目录 / 大纲 / 段落三方同步
@@ -826,7 +865,7 @@ body (flex row, ≥993px)
 
 **内容以人工编辑为准，大纲是从属描述**：`templates/writing.html` 段落卡片只在 `!hasContent` 时才显示 `sub_outline` 片段——已经有内容（生成过或被人工编辑替换过）的段落，实际内容可能早就偏离了当初的大纲，继续展示这份大纲容易误导，且不强制要求两者保持一致。
 
-**生成时内容优先于大纲**：`generate_section_content`（`writing.py`）衔接上下文从"上一段结尾 800 字"改成上一段**完整**正文（`prev_full`，不截断），prompt 里明确"如果实际内容与大纲描述有出入，以实际内容为准"——大纲只在当前要生成的这一段本身没有内容时才是唯一依据（`sec_outline`），对已经写出来的相邻段落，真实内容才是权威衔接依据。
+**生成时内容优先于大纲**。以已保存正文为实际衔接依据。优先提供上一非空段完整内容，预算不足时取其末尾并提示。当前段完整正文和细纲必须满足输入限制。
 
 **踩过的坑（生成内容对大纲严重压缩/信息丢失，不是"生成后要不要检查大纲"能解决的问题）**：早期一度以为"生成后自动跑大纲一致性检查、需要时提议调整"就够了，但真正的问题在生成本身——细纲写得越详细（比如一段列了十几条分层要点），越容易被模型压缩成几句空洞概括，因为：① 字数目标之前不管细纲写多详细都固定给 2000 字（`section.word_count_target` 未设置、`task.word_count` 也未设置时的兜底值），2000 字装不下十几个要点的展开；② prompt 里从没明确要求"大纲每个要点都要实质展开、不能整条省略压缩"，也没说字数目标只是下限；③ 参考资料片段直接堆进 prompt，没有要求实质引用其具体内容。修复（`generate_section_content`/`generate_content` 两处 sectional 路径统一处理）：
   - 字数下限按细纲本身的篇幅估算（`max(2000, len(sub_outline) * 4)`），而不是固定 2000——细纲越详细，下限越高
@@ -834,19 +873,19 @@ body (flex row, ≥993px)
   - 新增 `rag_fidelity_note`（有 `rag_text` 时才加）：要求实质引用参考资料的具体内容/数据/细节，而不是仅供背景了解
   - 这几处都是纯 prompt 层面的调整，不改变"用户可以对大纲做非死板的合理改写"这个前提——只是不允许严重偏离、信息丢失式的压缩
 
-**已确认段落是更高权重的风格参考**：紧邻的上一段如果 `status == 'confirmed'`，`context_hint` 的措辞会换成"已被作者确认定稿，代表本文目前被认可的文字表达/语气/行文风格，请先仔细阅读这段定稿内容"，比普通草稿的"衔接依据"权重更高（`prev_section` 变量记录了上一段本身，不只是它的正文）。此外，**不限于紧邻段落**：所有其它 `confirmed` 的段落（排除紧邻上一段，避免正文在 prompt 里重复出现）会各自截断到 1500 字拼成一个独立的"作者已确认定稿的其它章节内容"参考块，插在 `_style_block`（风格技能手册/`style_req`）后面——只作风格参考，不要求承接。这几处都只读取 `status`，不修改任何数据，纯粹是 prompt 拼装层面的调整。
+**已确认段落的参考范围**见十一.3。
 
 **确认不等于重新检查大纲**：新增 `writing_sections.outline_review_baseline` 保存确认基线。写正文时若无基线，先记录写入前的已保存正文；首次确认没有非空基线时只建立基线。以后确认先作确定性比较：正文相同、空白/Markdown 排版变化、局部措辞和细节补充不调用 AI；小标题数量/层级/顺序或主题发生实质变化，或正文变更同时达到 300 字且占本段 15%，才允许发起可选检查。确认后保存新基线，取消确认再确认不会重复检查；即使建议被取消、被校验拒绝或调用失败，也不反复弹窗。基线写回校验正文、细纲及 confirmed 状态，并发编辑时丢弃旧建议。
 
-**完整原文与本段范围**：`_check_outline_drift` 传当前段的完整正文、之前正文、现有细纲及程序提取的全部 `###`—`######` 小标题，不再截取前 3000 字。超过 120000 字的前后正文总量时跳过自动建议，禁止截断证据。模型调用限时 60 秒、temperature=0；默认不调整，仅在旧细纲不能描述实质变化时提案。自动检查只给本段建议，不再趁确认一段时扫描/回填其它段或重写全篇。
+**完整原文与本段范围**：`_check_outline_drift` 传当前段的完整正文、之前正文、现有细纲及程序提取的全部 `###`—`######` 小标题，不再截取前 3000 字。前后正文各限 12000 字符，完整提示词限 32000 字符，超限提示跳过，不截断证据。模型调用限时 60 秒、temperature=0；默认不调整，仅在旧细纲不能描述实质变化时提案。自动检查只给本段建议，不再趁确认一段时扫描/回填其它段或重写全篇。
 
 **建议校验**：程序要求候选细纲的小标题原文、层级、数量和顺序与当前正文完全一致，且需提供 12—400 字可在当前正文逐字找到的依据。缺少小标题、改名、合并、顺序错误、无有效依据或空建议全部丢弃，不显示弹窗。用户提供的 `docs/old_edit.md` / `new_edit.md` 小标题一致、相似度约 96.9%，应跳过；旧逻辑截断 3000 字后丢失第 3315 字出现的“晋阳起兵到武德定鼎”，是建议遗漏唐初部分的重要原因。用户样本文档仅作本地复现，不提交。
 
 **应用建议**：响应仍使用 `outline_review` JSON 字段，附建议原因和正文/细纲哈希；前端传回哈希，正文或细纲已变更则返回 409，不应用过期建议。`scope=section` 只修改当前段细纲、同步保存正文的标题并重建目录/大纲，忽略其它段 retrofits，不改任何正文/确认状态。应用入口也再次校验实际小标题。保留旧 `scope=overall` 接口及其解析、reconcile 高风险确认机制，自动检查不再产生整体提案。界面文案改为“当前段落已确认／正文有实质变更”，不再把人工编辑说成“刚生成”。
 
-**AI 面板与"放大段落"联动**：分段视图下，AI 对话面板/质量评估面板作用于当前放大的段落（`expandedSectionId`），而非全文；没有段落处于放大状态时，对话面板发送前提示、评估面板直接跳过不请求。切回全文视图后两者自动恢复为全文目标（判断逻辑在调用时读取 `viewMode`，无需额外状态同步）。"更新内容"按钮（全文一次性重新生成）在分段视图下点击会提示先"合并为全文"，而不是静默按全文大纲重新生成、丢弃分段草稿。
+**AI 面板与"放大段落"联动**：分段视图下，AI 对话面板/质量评估面板作用于当前放大的段落（`expandedSectionId`），而非全文；没有段落处于放大状态时，对话面板发送前提示、评估面板直接跳过不请求。切回全文视图后两者自动恢复为全文目标（判断逻辑在调用时读取 `viewMode`，无需额外状态同步）。在分段视图点击「更新内容」会提示先点击「查看全文」，无需合并。
 
-**前端**（`templates/writing.html`）：写作目录弹窗（AI 生成 + "双向生成"——大纲↔TOC 互相推导）；分段卡片视图，含状态徽章、生成/排版/确认/放大操作、大纲变更后的"⚠过期"标记（比较 `outline_updated_at`/`toc_updated_at` 时间戳）；分段/全文视图切换；合并结果的 toast 提示会附上被跳过的章节标题。
+**前端**（`templates/writing.html`）：写作目录弹窗（AI 生成 + "双向生成"——大纲↔TOC 互相推导）；分段卡片视图，含状态徽章、生成/排版/确认/放大操作、大纲变更后的"⚠过期"标记（比较 `outline_updated_at`/`toc_updated_at` 时间戳）；分段/全文视图切换；合并前提示跳过的章节，成功后提示实际合并段数。
 
 **过期检测**：`outline`、`toc` 每次更新都各自打时间戳（`outline_updated_at`/`toc_updated_at`），前端据此判断"大纲改了但 TOC/分段还没同步"，提示用户重新生成。
 
@@ -860,11 +899,11 @@ body (flex row, ≥993px)
 
 **风格蒸馏**（`POST /distill_style`，SSE）：
 
-- 输入来源二选一或都给：`style_req`（用户文字描述）+ `style_source_text`（`generate_style` 从 URL/上传文档抓取的参考原文，最多 6000 字，随 `task_id` 存入 `writing_tasks.style_source_text`）
+- 输入可组合十一.3 的启用范文、`style_req`（用户文字描述）+ `style_source_text`（`generate_style` 从 URL/上传文档抓取的参考原文，最多 6000 字，随 `task_id` 存入 `writing_tasks.style_source_text`）
 - 输出：结构化「风格技能手册」（6 节，每节 2-3 条可操作规则）——语气与腔调 / 句式结构 / 词汇风格 / 叙事节奏 / 过渡与衔接 / 结构模式
 - 存入 `writing_tasks.style_skills`；此后正文生成、大纲生成、全文/段落/配图 Prompt 对话和风格评估统一通过 `_writing_style_context` 注入当前 `style_req` 与 `style_skills`；当前风格要求始终优先，手册仅作细化
 
-**风格变更的一致性**：保存 `style_req` 后自动重蒸馏手册（90 秒上限）；`update_writing_task` 在同一条 SQL 内使变更前的旧手册及时间戳失效，参考原文变更也会使旧手册失效。新手册生成期间或失败时，所有调用均使用最新原始要求，不使用旧手册；界面显示结果并可手动重试。蒸馏写回同时比对原始风格和参考原文，期间有新编辑则丢弃旧结果；手动 SSE 蒸馏也使用相同校验，失败不显示“已保存”。无风格要求也无参考原文时清空手册。已有手册且风格未变不重复蒸馏。已确认章节只作为不与当前要求冲突的风格示例，避免历史文风覆盖新要求。该流程不自动改写已保存正文，无需数据库迁移。
+**风格变更的一致性**：保存 `style_req` 后自动重蒸馏手册（90 秒上限）；`update_writing_task` 在同一条 SQL 内使变更前的旧手册及时间戳失效，参考原文变更也会使旧手册失效。新手册生成期间或失败时，所有调用均使用最新原始要求，不使用旧手册；界面显示结果并可手动重试。蒸馏写回同时比对原始风格、参考原文和范文版本，期间有新编辑则丢弃旧结果；手动 SSE 蒸馏也使用相同校验，失败不显示“已保存”。无风格要求、参考原文和有效范文时清空手册。已有手册且风格未变不重复蒸馏。已确认章节只作为不与当前要求冲突的风格示例，避免历史文风覆盖新要求。该流程不自动改写已保存正文。
 
 **质量评估 Pipeline**（`POST /evaluate`，可选 query 参数 `section_id`，SSE，两个 Agent 串联执行）：
 
@@ -876,8 +915,8 @@ Stage 1 — 阅读检查 Agent（始终执行）
   评估维度：逻辑连贯性 / 段落长度（150-300字建议）/ 重复表达 / 标题内容一致性 / 整体流畅度
   输出：0-100 评分 + 分段位置具体问题列表 + 1-2 句总结
 
-Stage 2 — 风格比对 Agent（仅当存在风格参考时执行：style_skills / style_req / style_source_text 任一非空）
-  参考素材：当前 style_req（最高依据）+ 对应 style_skills，再叠加 style_source_text 节选 + reference_files 的 RAG 片段
+Stage 2 — 风格比对 Agent（仅当存在风格参考时执行：style_skills / style_req / author_habits / style_source_text / 风格范文 任一非空）
+  参考素材：当前 style_req（最高依据）+ 对应 style_skills 和已核准的 author_habits，再叠加 style_source_text 节选及风格范文检索片段
   评估维度（各 0-100，四维平均为总分）：语气腔调匹配度 / 句式结构相似度 / 词汇风格一致性 / 叙事节奏吻合度
   输出：四维分项分析 + 3 条重点改进建议（附原文改法示例）
 
@@ -1551,7 +1590,7 @@ Phase 1（full-context 路径）和 Phase 2 第 1 步（Agent ReAct 循环）已
 
 ### 图像生成后端：`backend/image_gen.py`
 
-复用写作模块已在用的 `CODEX_API_KEY`/`CODEX_BASE_URL`（第三方 OpenAI 兼容中转，`https://gpt.hinature.cn/v1`），新增独立的 `CODEX_IMAGE_MODEL`（默认 `gpt-image-1`）配置项，与写作排版用的 `CODEX_MODEL=gpt-5.5` 互不影响。
+复用写作模块已在用的 `CODEX_API_KEY`/`CODEX_BASE_URL`（第三方 OpenAI 兼容中转，`https://gpt.hinature.cn/v1`），新增独立的 `CODEX_IMAGE_MODEL`（默认 `gpt-image-1`）配置项，与写作排版用的 `CODEX_MODEL` 互不影响。
 
 ```python
 async def generate_image(prompt: str, *, size: str = "1024x1024") -> bytes:

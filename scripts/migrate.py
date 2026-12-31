@@ -10,9 +10,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backend.db import database
+from backend.writing_samples import SCHEMA
+from backend.writing_learning import SCHEMA as LEARNING_SCHEMA
+from backend.writing_previews import PREVIEW_SCHEMA
 
 
 MIGRATIONS = [
+    *SCHEMA,
+    *LEARNING_SCHEMA,
+    ("writing_chat_previews", PREVIEW_SCHEMA),
     ("writing_sections.outline_review_baseline",
      "ALTER TABLE IF EXISTS writing_sections ADD COLUMN IF NOT EXISTS outline_review_baseline TEXT"),
     # upload_files 表：新增文件处理状态字段

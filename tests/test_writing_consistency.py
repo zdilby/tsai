@@ -9,6 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from databases import Database
+from fastapi import HTTPException
+from pydantic import ValidationError
 
 import writing
 from backend import db
@@ -33,6 +35,9 @@ class HeadingAndStyleTests(unittest.TestCase):
 @unittest.skipUnless(os.getenv("TSAI_TEST_DATABASE") == "1", "set TSAI_TEST_DATABASE=1 for temporary-table SQL tests")
 class WritingSqlTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        queue = patch.object(writing.learning, "enqueue", return_value=True)
+        queue.start()
+        self.addCleanup(queue.stop)
         # unittest uses separate asyncio tasks for setup and test methods. A forced
         # rollback connection keeps every query on the same temporary-table session.
         self.database = Database(settings.database_url, force_rollback=True)
@@ -50,18 +55,98 @@ class WritingSqlTests(unittest.IsolatedAsyncioTestCase):
             outline TEXT DEFAULT '## 旧标题\n历史细纲', toc TEXT DEFAULT '## 旧标题',
             outline_updated_at TIMESTAMPTZ, toc_updated_at TIMESTAMPTZ,
             style_skills TEXT DEFAULT '旧手册', style_skills_updated_at TIMESTAMPTZ DEFAULT NOW(),
-            style_source_text TEXT DEFAULT '', reference_files JSONB DEFAULT '[]',
+            author_habits TEXT DEFAULT '', style_source_text TEXT DEFAULT '', style_library_version BIGINT DEFAULT 0, reference_files JSONB DEFAULT '[]',
             created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW())""")
         await self.database.execute("""CREATE TEMP TABLE writing_sections (
             id TEXT PRIMARY KEY, task_id TEXT, section_index INT DEFAULT 0, heading TEXT DEFAULT '旧标题',
-            sub_outline TEXT DEFAULT '', content TEXT DEFAULT '## 新标题\n保存的正文',
+            style_enabled BOOLEAN DEFAULT TRUE, style_index_hash TEXT, sub_outline TEXT DEFAULT '', content TEXT DEFAULT '## 新标题\n保存的正文',
             word_count_target INT DEFAULT 0, status TEXT DEFAULT 'confirmed',
             last_generated_at TIMESTAMPTZ DEFAULT NOW(), outline_review_baseline TEXT, created_at TIMESTAMPTZ DEFAULT NOW(),
             updated_at TIMESTAMPTZ DEFAULT NOW())""")
         await self.database.execute("INSERT INTO writing_tasks (id, user_id) VALUES ('task', 7)")
         await self.database.execute("INSERT INTO writing_sections (id, task_id) VALUES ('section', 'task')")
 
+    async def prepare_article(self):
+        await self.database.execute("""CREATE TEMP TABLE writing_contents (
+            id SERIAL PRIMARY KEY, task_id TEXT, content TEXT, version INT, created_at TIMESTAMP DEFAULT NOW())""")
+        await db.save_writing_content("task", "独立全文")
+
+    async def merge_request(self, version=1, confirmed=True):
+        rows = await writing.list_sections("task", {"id": 7})
+        return writing.MergeSectionsRequest(confirmed=confirmed, expected_version=version,
+                                            section_revisions=[s["merge_revision"] for s in rows])
+
+    async def test_independent_bodies_and_explicit_one_way_merge(self):
+        await self.prepare_article()
+        await self.database.execute("""INSERT INTO writing_sections
+            (id, task_id, section_index, heading, status, content) VALUES
+            ('draft','task',-1,'开篇','draft','开篇  '),
+            ('skipped','task',1,'未写','pending','不能合并'),
+            ('empty','task',2,'空白','draft','   '),
+            ('archived','task',3,'归档','archived','归档正文')""")
+        preview = await writing.get_full_content("task", {"id": 7})
+        self.assertEqual(preview["skipped_headings"], ["未写", "空白"])
+        self.assertEqual((await db.get_writing_content("task"))["content"], "独立全文")
+        original_sections = await db.get_writing_sections("task")
+        original_task = await db.get_writing_task("task", 7)
+        request = await self.merge_request()
+        merged = await writing.merge_sections("task", request, {"id": 7})
+        self.assertEqual(merged, dict(preview, version=2))
+        self.assertEqual(merged["content"], "开篇  \n\n## 新标题\n保存的正文")
+        self.assertEqual((await db.get_writing_content("task"))["content"], merged["content"])
+        self.assertEqual(await db.get_writing_sections("task"), original_sections)
+        self.assertEqual(await db.get_writing_task("task", 7), original_task)
+        with self.assertRaises(HTTPException) as err:
+            await writing.merge_sections("task", request, {"id": 7})
+        self.assertEqual(err.exception.status_code, 409)
+        await writing.save_task_content("task", writing.SaveWritingContentRequest(
+            content="## 全文自己的标题\n全文改稿", expected_version=2), {"id": 7})
+        self.assertEqual(await db.get_writing_sections("task"), original_sections)
+        await db.update_writing_section("draft", "task", content="## 改名\n分段改稿")
+        task = await db.get_writing_task("task", 7)
+        self.assertIn("## 改名", task["toc"])
+        self.assertIn("## 改名", task["outline"])
+        self.assertEqual((await db.get_writing_content("task"))["content"], "## 全文自己的标题\n全文改稿")
+
+    async def test_merge_rejects_stale_sources_empty_or_unconfirmed_and_checks_permissions(self):
+        await self.prepare_article()
+        with self.assertRaises(ValidationError):
+            await self.merge_request(confirmed="true")
+        request = await self.merge_request()
+        for payload, uid, status in [(await self.merge_request(confirmed=False), 7, 400),
+                                     (request, 8, 403), (await self.merge_request(version=0), 7, 409)]:
+            with self.assertRaises(HTTPException) as err:
+                await writing.merge_sections("task", payload, {"id": uid})
+            self.assertEqual(err.exception.status_code, status)
+        await db.update_writing_section("section", "task", status="draft")
+        await db.update_writing_section("section", "task", status="draft", content="修改后的段落")
+        with self.assertRaises(HTTPException) as err:
+            await writing.merge_sections("task", request, {"id": 7})
+        self.assertEqual(err.exception.status_code, 409)
+        await db.update_writing_section("section", "task", content="  ")
+        with self.assertRaises(HTTPException) as err:
+            await writing.merge_sections("task", await self.merge_request(), {"id": 7})
+        self.assertEqual(err.exception.status_code, 400)
+        self.assertEqual(await writing.get_task_content("task", {"id": 7}), {"content": "独立全文", "version": 1})
+
+    async def test_pending_format_and_stale_save_cannot_undo_merge(self):
+        await self.prepare_article()
+        async def merge_during_format(*args):
+            await writing.merge_sections("task", await self.merge_request(), {"id": 7})
+            return "旧排版"
+        with patch.object(writing.asyncio, "to_thread", side_effect=merge_during_format):
+            with self.assertRaises(HTTPException) as err:
+                await writing.format_content("task", {"id": 7}, expected_version=1)
+        self.assertEqual(err.exception.status_code, 409)
+        with self.assertRaises(HTTPException) as err:
+            await writing.save_task_content("task", writing.SaveWritingContentRequest(
+                content="旧全文修改", expected_version=1), {"id": 7})
+        self.assertEqual(err.exception.status_code, 409)
+        self.assertEqual(await writing.get_task_content("task", {"id": 7}),
+                         {"content": "## 新标题\n保存的正文", "version": 2})
+
     async def test_content_write_syncs_heading_without_losing_legacy_outline(self):
+        await db.update_writing_section("section", "task", status="draft")
         await db.update_writing_section("section", "task", content="\n## 改后的标题\n新正文", status="draft")
         section = await db.get_writing_section("section", "task")
         task = await db.get_writing_task("task", 7)
@@ -94,6 +179,7 @@ class WritingSqlTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(section["last_generated_at"], task["outline_updated_at"])
 
     async def test_explicit_heading_is_respected_and_plain_text_is_not_a_title(self):
+        await db.update_writing_section("section", "task", status="draft")
         await db.update_writing_section("section", "task", content="普通正文", heading="指定标题")
         self.assertEqual((await db.get_writing_section("section", "task"))["heading"], "指定标题")
         await db.update_writing_section("section", "task", content="普通正文\n## 内文标题")
@@ -167,11 +253,13 @@ class WritingSqlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await db.get_writing_task("task", 7))["style_skills"], "")
 
     async def test_ai_generation_uses_current_style_and_syncs_its_title(self):
+        await db.update_writing_section("section", "task", status="draft")
         await db.update_writing_task("task", 7, style_req="新风格")
         await db.update_style_skills("task", "新手册", expected_style_req="新风格", expected_source_text="")
         async def chunks():
-            yield SimpleNamespace(text="## AI 新标题\n新正文")
-        with patch.object(writing.client.aio.models, "generate_content_stream", new_callable=AsyncMock,
+            yield SimpleNamespace(text="## AI 新标题\n新正文", candidates=[SimpleNamespace(finish_reason="STOP")])
+        with patch.object(settings, "writing_generation_provider", "gemini"), \
+             patch.object(writing.client.aio.models, "generate_content_stream", new_callable=AsyncMock,
                           return_value=chunks()) as model:
             response = await writing.generate_section_content("task", "section", {"id": 7})
             async for _ in response.body_iterator:
@@ -182,7 +270,25 @@ class WritingSqlTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("旧手册", prompt)
         self.assertEqual((await db.get_writing_section("section", "task"))["heading"], "AI 新标题")
 
+    async def test_long_review_warns_without_preventing_confirmation(self):
+        await self.database.execute(
+            "UPDATE writing_sections SET outline_review_baseline='原来内容', content=:text",
+            {"text": "## 长章\n" + "文" * 12001})
+        with patch.object(writing, "_check_outline_drift") as review:
+            result = await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="confirmed"), {"id": 7})
+        self.assertIn("12000", result["review_notice"])
+        self.assertEqual((await db.get_writing_section("section", "task"))["status"], "confirmed")
+        review.assert_not_awaited()
+
+    async def test_stale_generation_cannot_overwrite_later_edit(self):
+        section = await db.get_writing_section("section", "task")
+        await self.database.execute("UPDATE writing_sections SET updated_at=NOW()+INTERVAL '1 second', content='新正文'")
+        self.assertFalse(await db.update_writing_section("section", "task",
+                         expected_revision=section["updated_at"], content="过时结果"))
+        self.assertEqual((await db.get_writing_section("section", "task"))["content"], "新正文")
+
     async def test_formatter_title_is_synced(self):
+        await db.update_writing_section("section", "task", status="draft")
         with patch.object(writing, "_format_markdown_sync", return_value="## 排版新标题\n正文"):
             await writing.format_section_content("task", "section", {"id": 7})
         self.assertEqual((await db.get_writing_section("section", "task"))["heading"], "排版新标题")
@@ -213,7 +319,7 @@ class WritingSqlTests(unittest.IsolatedAsyncioTestCase):
             "UPDATE writing_sections SET content=:text, outline_review_baseline=:text WHERE id='section'", {"text": old})
         with patch.object(writing, "_check_outline_drift", new_callable=AsyncMock) as review:
             await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="draft"), {"id": 7})
-            await writing.patch_section("task", "section", writing.UpdateSectionRequest(content=old + "仅增加几个字。"), {"id": 7})
+            await writing.patch_section("task", "section", writing.UpdateSectionRequest(expected_revision=(await db.get_writing_section("section", "task"))["updated_at"], content=old + "仅增加几个字。"), {"id": 7})
             await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="confirmed"), {"id": 7})
             await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="draft"), {"id": 7})
             await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="confirmed"), {"id": 7})
@@ -225,7 +331,8 @@ class WritingSqlTests(unittest.IsolatedAsyncioTestCase):
         await self.database.execute(
             "UPDATE writing_sections SET content=:text, outline_review_baseline=:text WHERE id='section'", {"text": old})
         with patch.object(writing, "_check_outline_drift", new_callable=AsyncMock, return_value=None) as review:
-            await writing.patch_section("task", "section", writing.UpdateSectionRequest(content=new, status="draft"), {"id": 7})
+            await db.update_writing_section("section", "task", status="draft")
+            await writing.patch_section("task", "section", writing.UpdateSectionRequest(expected_revision=(await db.get_writing_section("section", "task"))["updated_at"], content=new, status="draft"), {"id": 7})
             await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="confirmed"), {"id": 7})
             await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="draft"), {"id": 7})
             await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="confirmed"), {"id": 7})
@@ -252,7 +359,7 @@ class WritingSqlTests(unittest.IsolatedAsyncioTestCase):
             {"text": old, "heading": db.section_heading_from_content(old)})
         with patch.object(writing, "_check_outline_drift", new_callable=AsyncMock) as review:
             await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="draft"), {"id": 7})
-            await writing.patch_section("task", "section", writing.UpdateSectionRequest(content=new), {"id": 7})
+            await writing.patch_section("task", "section", writing.UpdateSectionRequest(expected_revision=(await db.get_writing_section("section", "task"))["updated_at"], content=new), {"id": 7})
             first = await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="confirmed"), {"id": 7})
             await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="draft"), {"id": 7})
             second = await writing.patch_section("task", "section", writing.UpdateSectionRequest(status="confirmed"), {"id": 7})

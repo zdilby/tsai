@@ -96,3 +96,33 @@ def agent_c_verify_prompt_change(self) -> dict:
     except Exception as e:
         logger.exception("[agent_c] task failed")
         return {"error": str(e)}
+
+
+@celery_app.task(name="index_writing_sample", ignore_result=True)
+def index_writing_sample(source_id, job):
+    from .db import database
+    from .writing_samples import index_sample
+
+    async def run():
+        await database.connect()
+        try:
+            await index_sample(source_id, job)
+        finally:
+            await database.disconnect()
+
+    asyncio.run(run())
+
+
+@celery_app.task(name="learn_writing", ignore_result=True)
+def learn_writing(task_id, job, manual=False):
+    from .db import database
+    from .writing_learning import run
+
+    async def execute():
+        await database.connect()
+        try:
+            await run(task_id, job, manual)
+        finally:
+            await database.disconnect()
+
+    asyncio.run(execute())

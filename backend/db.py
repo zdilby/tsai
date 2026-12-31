@@ -322,6 +322,12 @@ async def init_writing_tables():
     await database.execute("ALTER TABLE writing_tasks ADD COLUMN IF NOT EXISTS style_skills TEXT DEFAULT '';")
     await database.execute("ALTER TABLE writing_tasks ADD COLUMN IF NOT EXISTS style_skills_updated_at TIMESTAMPTZ;")
     await database.execute("ALTER TABLE writing_tasks ADD COLUMN IF NOT EXISTS style_source_text TEXT DEFAULT '';")
+    from backend.writing_previews import PREVIEW_SCHEMA
+    await database.execute(PREVIEW_SCHEMA)
+    from backend.writing_samples import SCHEMA
+    from backend.writing_learning import SCHEMA as LEARNING_SCHEMA
+    for _, sql in SCHEMA + LEARNING_SCHEMA:
+        await database.execute(sql)
     # --- writing_evaluations ---
     await database.execute("""
         CREATE TABLE IF NOT EXISTS writing_evaluations (
@@ -441,7 +447,14 @@ async def init_map_tables():
     )
 
 
-async def save_message(session_id, role, content, tokens_in=0, tokens_out=0, tokens_total=0) -> int:
+async def save_message(session_id, role, content, tokens_in=0, tokens_out=0, tokens_total=0, *,
+                       writing_scope=None, reference=None, preview_id=None) -> int:
+    if writing_scope:
+        return await database.execute("""INSERT INTO messages
+            (session_id, role, content, writing_scope, writing_reference, writing_preview)
+            VALUES (:sid,:role,:text,:scope,CAST(:refs AS jsonb),:preview) RETURNING id""",
+            {"sid":session_id, "role":role, "text":content, "scope":writing_scope,
+             "refs":json.dumps(reference, ensure_ascii=False) if reference else None, "preview":preview_id})
     query = """INSERT INTO messages (session_id, role, content, tokens_in, tokens_out, tokens_total)
                VALUES (:session_id, :role, :content, :tokens_in, :tokens_out, :tokens_total)
                RETURNING id"""
@@ -465,7 +478,19 @@ async def save_file(session_id, filename, filepath):
     await database.execute(query, values={"session_id": session_id, "filename": filename, "filepath": filepath})
 
 
-async def get_context(session_id, limit=10):
+async def get_context(session_id, limit=10, *, writing_scope=None, before=None):
+    if writing_scope is not None:
+        rows = await database.fetch_all("""SELECT id,role,content,writing_reference,writing_decision
+            FROM messages WHERE session_id=:sid AND COALESCE(writing_scope,'')=:scope
+            AND id < :before ORDER BY id DESC LIMIT :n""",
+            {"sid":session_id, "scope":writing_scope, "before":before or 2147483647, "n":limit})
+        result = []
+        for row in reversed(rows):
+            item = dict(row)
+            if isinstance(item["writing_reference"], str):
+                item["writing_reference"] = json.loads(item["writing_reference"])
+            result.append(item)
+        return result
     query = "SELECT id, role, content FROM messages WHERE session_id = :session_id ORDER BY id DESC LIMIT :limit"
     rows = await database.fetch_all(query, values={"session_id": session_id, "limit": limit})
     return list(reversed([dict(row) for row in rows]))
@@ -1264,7 +1289,7 @@ async def get_writing_task(task_id: str, user_id: int) -> dict | None:
     row = await database.fetch_one(
         """SELECT id, user_id, session_id, title, word_count, style_req, content_req,
                   outline, outline_updated_at, toc, toc_updated_at,
-                  style_skills, style_skills_updated_at, style_source_text,
+                  style_skills, style_skills_updated_at, style_source_text, style_library_version, author_habits,
                   reference_files, created_at, updated_at
            FROM writing_tasks WHERE id = :tid AND user_id = :uid""",
         values={"tid": task_id, "uid": user_id},
@@ -1350,7 +1375,24 @@ async def get_writing_content(task_id: str) -> dict | None:
     return dict(row) if row else None
 
 
-async def save_writing_content(task_id: str, content: str) -> int:
+async def lock_writing_task(task_id: str):
+    # Serialize all writers, including creation of the first article version.
+    await database.fetch_one("SELECT id FROM writing_tasks WHERE id=:tid FOR UPDATE", {"tid": task_id})
+
+
+async def save_writing_content(task_id: str, content: str, *, expected_version: int | None = None) -> int | None:
+    async with database.transaction():
+        await lock_writing_task(task_id)
+        if expected_version is not None:
+            latest = await database.fetch_val(
+                "SELECT MAX(version) FROM writing_contents WHERE task_id=:tid", {"tid": task_id},
+            )
+            if (latest or 0) != expected_version:
+                return None
+        return await _insert_writing_content(task_id, content)
+
+
+async def _insert_writing_content(task_id: str, content: str) -> int:
     row = await database.fetch_one(
         "SELECT COALESCE(MAX(version), 0) AS max_version FROM writing_contents WHERE task_id = :tid",
         values={"tid": task_id},
@@ -1380,7 +1422,8 @@ async def save_writing_content(task_id: str, content: str) -> int:
 async def get_writing_sections(task_id: str) -> list[dict]:
     rows = await database.fetch_all(
         """SELECT id, task_id, section_index, heading, sub_outline, content,
-                  word_count_target, status, last_generated_at, created_at, updated_at
+                  word_count_target, status, last_generated_at, created_at, updated_at,
+                  style_enabled, COALESCE(style_index_hash=md5(content),false) AS style_ready
            FROM writing_sections WHERE task_id = :tid AND status != 'archived'
            ORDER BY section_index""",
         values={"tid": task_id},
@@ -1391,7 +1434,7 @@ async def get_writing_sections(task_id: str) -> list[dict]:
 async def get_writing_section(section_id: str, task_id: str) -> dict | None:
     row = await database.fetch_one(
         """SELECT id, task_id, section_index, heading, sub_outline, content,
-                  word_count_target, status, last_generated_at, outline_review_baseline, created_at, updated_at
+                  word_count_target, status, last_generated_at, outline_review_baseline, created_at, updated_at, style_enabled
            FROM writing_sections WHERE id = :sid AND task_id = :tid""",
         values={"sid": section_id, "tid": task_id},
     )
@@ -1664,7 +1707,7 @@ def section_heading_from_content(content: str) -> str | None:
 
 async def update_writing_section(
     section_id: str, task_id: str, *, sync_content_heading: bool = False,
-    sync_derived: bool = True, **kwargs,
+    sync_derived: bool = True, expected_revision=None, **kwargs,
 ) -> bool:
     allowed = {"heading", "sub_outline", "content", "word_count_target", "status"}
     fields = {k: v for k, v in kwargs.items() if k in allowed}
@@ -1673,13 +1716,20 @@ async def update_writing_section(
     # All content writers (manual, AI generation, formatting) share the same heading
     # sync. Confirmation and local outline review also repair legacy mismatches.
     async with database.transaction():
+        old = await database.fetch_one("""SELECT heading,status,updated_at,content FROM writing_sections
+            WHERE id=:sid AND task_id=:tid FOR UPDATE""", {"sid": section_id, "tid":task_id})
+        if not old or old["status"] == "archived":
+            return False
+        if expected_revision is not None and old["updated_at"] != expected_revision:
+            return False
+        if old["status"] == "confirmed" and "content" in fields:
+            return False  # Unconfirm in a separate action, even for an incoming status=draft.
         rename = False
         if "content" in fields or "heading" in fields or sync_content_heading or fields.get("status") == "confirmed":
-            old = await get_writing_section(section_id, task_id)
-            if not old:
-                return False
+            if old["status"] == "pending" and (fields.get("content") or "").strip():
+                fields.setdefault("status", "draft")
             if "heading" not in fields:
-                heading = section_heading_from_content(fields.get("content", old.get("content", "")))
+                heading = section_heading_from_content(fields.get("content", old["content"]))
                 if heading:
                     fields["heading"] = heading
             rename = "heading" in fields and fields["heading"] != old["heading"]
@@ -1702,7 +1752,7 @@ async def _update_writing_section_fields(section_id: str, task_id: str, fields: 
         sets.append("last_generated_at = NOW()")
         # Keep the previous saved text until confirmation evaluates the actual delta.
         sets.append("outline_review_baseline = COALESCE(outline_review_baseline, content)")
-    sets.append("updated_at = NOW()")
+    sets.append("updated_at = clock_timestamp()")
     row = await database.fetch_one(
         f"""UPDATE writing_sections SET {', '.join(sets)}
             WHERE id = :sid AND task_id = :tid RETURNING id""",
@@ -1783,6 +1833,7 @@ async def upsert_writing_section_image_file(section_id: str, marker_text: str, i
 async def update_style_skills(
     task_id: str, skills_text: str, source_text: str | None = None, *,
     expected_style_req: str | None = None, expected_source_text: str | None = None,
+    expected_library_version: int | None = None,
 ) -> bool:
     sets = ["style_skills = :skills", "style_skills_updated_at = NOW()", "updated_at = NOW()"]
     values: dict = {"tid": task_id, "skills": skills_text}
@@ -1790,6 +1841,9 @@ async def update_style_skills(
         sets.append("style_source_text = :src")
         values["src"] = source_text
     conditions = ["id = :tid"]
+    if expected_library_version is not None:
+        conditions.append("style_library_version = :library_version")
+        values["library_version"] = expected_library_version
     for column, expected in (("style_req", expected_style_req), ("style_source_text", expected_source_text)):
         if expected is not None:
             conditions.append(f"COALESCE({column}, '') = :expected_{column}")

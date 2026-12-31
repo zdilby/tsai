@@ -63,6 +63,11 @@ class Settings(BaseModel):
     codex_api_key: str | None = os.getenv("CODEX_API_KEY")
     codex_base_url: str | None = os.getenv("CODEX_BASE_URL")
     codex_model: str = os.getenv("CODEX_MODEL", "gpt-6.1-sol").strip()
+    writing_generation_provider: str = os.getenv("WRITING_GENERATION_PROVIDER", "codex")
+    writing_chat_provider: str = os.getenv("WRITING_CHAT_PROVIDER", "codex")
+    writing_style_provider: str = os.getenv("WRITING_STYLE_PROVIDER", "codex")
+    writing_reasoning_effort: str = os.getenv("WRITING_REASONING_EFFORT", "high")
+    writing_fallback_provider: str = os.getenv("WRITING_FALLBACK_PROVIDER", "gemini")
     codex_image_model: str = os.getenv("CODEX_IMAGE_MODEL", "gpt-image-1")
     # 图像生成/编辑的 read 超时（秒）。中转出图慢，默认给到 300s。
     codex_image_timeout: float = float(os.getenv("CODEX_IMAGE_TIMEOUT", "300"))

@@ -300,7 +300,7 @@ def chunk_text(text: str, chunk_size: int = 1000, overlap: int = 100) -> List[st
     return chunks
 
 
-def parse_text_from_bytes(data: bytes, suffix: str, chunk_size: int = 1000) -> List[str]:
+def parse_text_from_bytes(data: bytes, suffix: str, chunk_size: int = 1000, *, overlap: int = 100) -> List[str]:
     suffix = suffix.lower()
     if suffix == ".txt":
         text = data.decode("utf-8", errors="ignore")
@@ -322,7 +322,7 @@ def parse_text_from_bytes(data: bytes, suffix: str, chunk_size: int = 1000) -> L
         text = "\n".join(pages)
     else:
         raise HTTPException(status_code=400, detail="暂不支持该文件格式")
-    return chunk_text(text, chunk_size=chunk_size)
+    return chunk_text(text, chunk_size=chunk_size, overlap=overlap)
 
 
 async def extract_text_chunks(file: UploadFile) -> List[str]:

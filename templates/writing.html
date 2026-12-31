@@ -514,6 +514,18 @@
             font-style: italic;
             font-size: 11px;
         }
+        .scope-line { display:flex; align-items:center; padding:5px 12px; gap:8px; border-bottom:1px solid #eee; font-size:12px; color:#565b70; }
+        #scope-title { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .scope-line button, .history-more { padding:3px; border:0; background:none; color:#3949ab; cursor:pointer; }
+        .chat-references { color:#525b75; font-size:12px; margin:0 0 10px; overflow-wrap:anywhere; }
+        .chat-references summary, .style-library summary { cursor:pointer; color:#3949ab; }
+        .chat-references p { margin:5px 0; white-space:pre-wrap; }
+        #learning-panel { overflow-wrap:anywhere; }
+        #learning-panel details { margin:8px 0; }
+        #learning-panel label { display:block; color:#303649; margin:10px 0; }
+        #learning-panel label span { font-size:13px; height:auto; line-height:1.7; }
+        #learning-panel blockquote { margin:4px 0 8px 28px; padding-left:10px; border-color:#c5cae9; color:#636980; font-size:12px; }
+        #learning-panel .apply-habits { background:#3949ab; color:#fff; border-radius:5px; padding:5px 9px; }
         #chat-input-area {
             display: flex;
             gap: 6px;
@@ -891,6 +903,44 @@
             color: #3949ab;
             font-size: 13px;
         }
+        #modal-style-req { max-width:95vw; }
+        .style-library { border-top:1px solid #e3e5eb; margin-top:16px; padding-top:12px; font-size:13px; }
+        .style-library p { margin:6px 0; color:#626573; font-size:12px; line-height:1.65; }
+        .style-library button { color:#3949ab; background:none; border:0; padding:5px; cursor:pointer; }
+        .style-library button:hover { background:#edf0ff; }
+        .style-library button:disabled { opacity:.5; cursor:wait; }
+        .sample-row { display:flex; align-items:center; flex-wrap:wrap; gap:4px; border-top:1px solid #eee; }
+        .sample-name { flex:1; min-width:95px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+        @media (max-width:520px) {
+            .sample-row { display:grid; grid-template-columns:1fr auto auto auto; padding:5px 0; }
+            .sample-name { grid-column:1/-1; font-weight:500; }
+        }
+        #sample-preview { white-space:pre-wrap; overflow-wrap:anywhere; max-height:170px; overflow:auto; background:#f5f6fa; padding:10px; }
+        #chat-review {
+            width:min(1060px,95vw); max-height:90vh; border:0; border-radius:12px;
+            padding:22px; color:#343641; box-shadow:0 16px 56px #151b3740; background:white;
+        }
+        #chat-review::backdrop { background:rgba(26,32,49,.42); }
+        #chat-review-title { font-size:18px; font-weight:600; margin:0 0 15px; overflow-wrap:anywhere; }
+        .review-columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+        .review-columns strong { font-size:13px; color:#62677a; }
+        .review-columns pre {
+            position:relative; height:50vh; margin:6px 0 0; padding:14px; border:1px solid #dedfe8;
+            border-radius:6px; white-space:pre-wrap; overflow-wrap:anywhere; overflow:auto;
+            font-family:inherit; line-height:1.85; font-size:15px;
+        }
+        #chat-review-original mark { background:#ffe5dd; }
+        #chat-review-proposed mark { background:#d8f3e0; }
+        #chat-review-notice { font-size:13px; color:#555c71; margin:12px 0; }
+        .review-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
+        .review-actions button { padding:0 12px; }
+        .chat-review-open { align-self:flex-start; border:1px solid #c5cae9; margin:4px 0 8px; }
+        @media(max-width:680px) {
+            #chat-review { padding:16px; }
+            .review-columns { grid-template-columns:minmax(0,1fr); gap:10px; }
+            .review-columns pre { height:23vh; padding:9px; font-size:14px; }
+            .review-actions button { font-size:13px; padding:0 8px; }
+        }
     </style>
 </head>
 <body>
@@ -1037,6 +1087,8 @@
                 </div>
                 <!-- Chat pane -->
                 <div class="right-tab-pane active" id="tab-pane-chat">
+                    <div class="scope-line"><span id="scope-title">全文</span>
+                        <button type="button" id="chat-legacy">旧版记录</button></div>
                     <div id="chat-messages"></div>
                     <div id="chat-input-area">
                         <input type="text" id="chat-input" class="browser-default" placeholder="输入消息，Enter 发送">
@@ -1059,6 +1111,21 @@
         </div>
     </div>
 </div>
+
+<dialog id="chat-review" aria-labelledby="chat-review-title" aria-describedby="chat-review-notice">
+    <h2 id="chat-review-title"></h2>
+    <div class="review-columns">
+        <div><strong id="chat-review-original-label"></strong><pre id="chat-review-original" tabindex="0"></pre></div>
+        <div><strong id="chat-review-proposed-label"></strong><pre id="chat-review-proposed" tabindex="0"></pre></div>
+    </div>
+    <p id="chat-review-notice" role="status"></p>
+    <div class="review-actions">
+        <button id="chat-review-cancel" type="button" class="btn-flat">放弃修改</button>
+        <button id="chat-review-close" type="button" class="btn-flat" autofocus
+                onclick="if (!document.getElementById('chat-review-cancel').disabled) this.closest('dialog').close()">暂时关闭</button>
+        <button id="chat-review-apply" type="button" class="btn indigo">确认替换</button>
+    </div>
+</dialog>
 
 <div id="modal-new-writing" class="modal">
     <a href="#!" class="modal-close" style="position:absolute;top:10px;right:16px;font-size:1.4rem;color:#9e9e9e;line-height:1;text-decoration:none;">×</a>
@@ -1093,17 +1160,30 @@
     <a href="#!" class="modal-close" style="position:absolute;top:10px;right:16px;font-size:1.4rem;color:#9e9e9e;line-height:1;text-decoration:none;">×</a>
     <div class="modal-content">
         <h5>风格要求</h5>
-        <p style="font-size:12px;color:#9e9e9e;margin:0 0 8px">可手动编辑，或通过 URL / 文档由 AI 分析生成</p>
+        <p style="font-size:12px;color:#9e9e9e;margin:0 0 8px">可手动编辑，或提供网址或文档生成风格描述（限 6,000 字符）。长文可加入下方范文库。</p>
         <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
             <input type="text" id="style-url-input" class="browser-default" placeholder="输入网页 URL..." style="flex:1;min-width:160px;border:1px solid #e0e0e0;border-radius:4px;padding:6px 8px;font-size:13px;outline:none;">
             <span style="color:#9e9e9e;font-size:12px;flex-shrink:0">或</span>
-            <input type="file" id="style-file-input" accept=".txt,.pdf,.docx,.doc" style="display:none">
+            <input type="file" id="style-file-input" accept=".txt,.md,.pdf,.docx,.doc" style="display:none">
             <button id="style-file-btn" class="btn-flat waves-effect" type="button" style="padding:0 10px;height:32px;font-size:12px;color:#5c6bc0;border:1px solid #c5cae9;border-radius:4px;flex-shrink:0">选择文件</button>
             <span id="style-file-name" style="font-size:12px;color:#9e9e9e;max-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0"></span>
         </div>
         <div class="input-field">
             <textarea id="style-req-textarea" class="materialize-textarea" style="min-height:120px" placeholder="描述写作风格，如：正式、学术、轻松幽默、简洁明了等"></textarea>
         </div>
+        <section class="style-library">
+            <strong>定稿与写作习惯</strong>
+            <p>只学习本任务中已确认并启用的段落。首次满 3 段且达到 8,000 个有效字符后自动提炼。候选规则需勾选确认才生效。</p>
+            <div id="learning-panel" aria-live="polite"></div>
+        </section>
+        <section class="style-library">
+            <strong>风格范文</strong>
+            <button type="button" id="btn-add-sample">＋ 加入风格范文</button>
+            <p>使用上方网址或文件。每篇最多 10 MB、100,000 字符，每个任务最多 12 篇。全文分批向量化，写作只选取相关片段参考文风。</p>
+            <div id="style-samples" aria-live="polite"></div>
+            <pre id="sample-preview" hidden></pre>
+            <p>范文操作独立保存，关闭弹窗不会撤销。启用的范文变化后旧手册失效，可点击「蒸馏风格」更新。</p>
+        </section>
     </div>
     <div class="modal-footer" style="display:flex;justify-content:space-between;align-items:center;padding:8px 24px">
         <button id="btn-gen-style" class="btn indigo waves-effect waves-light" type="button">生成风格描述</button>
@@ -1315,7 +1395,9 @@
     let pendingOutlineReviewRetry = null;
     let viewMode = 'article'; // 'article' | 'sections'
     let settingsDirty = false;
-    let contentSaved = true;
+    let articleVersion = null;
+    let generatingArticle = false;
+    let mergingArticle = false;
     let editorMode = 'view';
     let editorSnapshot = '';
     let currentContent = '';
@@ -1342,7 +1424,7 @@
     function checkDirty() {
         settingsDirty = !deepEqual(localSettings, savedSettings);
         document.getElementById('btn-save-settings').disabled = !settingsDirty;
-        document.getElementById('btn-update-content').disabled = settingsDirty || !localSettings.outline || !TASK_ID;
+        document.getElementById('btn-update-content').disabled = generatingArticle || settingsDirty || !localSettings.outline || !TASK_ID;
     }
 
     // 目录/大纲保存统一走这里：后端在改动太大（见 backend/db.py reconcile_writing_sections）
@@ -1570,11 +1652,12 @@
             chatSessionId = task.session_id;
 
             const cr = await fetch(`/writing/tasks/${taskId}/content`);
+            if (!cr.ok) throw await responseError(cr);
             const cd = await cr.json();
-            exitEditMode(cd.content || '');
+            exitEditMode(cd.content || '', cd.version);
 
             await loadSections(taskId);
-            await loadChatHistory(task.session_id);
+            await loadChatHistory();
             await loadLatestEvaluation();
         } catch (e) {
             console.error('加载任务失败', e);
@@ -1604,7 +1687,8 @@
         ta.focus();
     }
 
-    function exitEditMode(newContent) {
+    function exitEditMode(newContent, version = articleVersion) {
+        articleVersion = version;
         editorMode = 'view';
         currentContent = newContent;
         const ta = document.getElementById('content-textarea');
@@ -1655,10 +1739,10 @@
                 const r = await fetch(`/writing/tasks/${TASK_ID}/content`, {
                     method: 'POST',
                     headers: {'Content-Type':'application/json'},
-                    body: JSON.stringify({content})
+                    body: JSON.stringify({content, expected_version: articleVersion})
                 });
-                if (!r.ok) throw new Error(await r.text());
-                exitEditMode(content);
+                if (!r.ok) throw await responseError(r);
+                exitEditMode(content, (await r.json()).version);
                 M.toast({html:'已保存', classes:'indigo'});
                 // Auto-trigger quality evaluation after manual save
                 runEvaluation();
@@ -1671,22 +1755,94 @@
         });
     }
 
-    async function loadChatHistory(sessionId) {
-        const container = document.getElementById('chat-messages');
-        if (!sessionId) {
-            container.innerHTML = '';
-            return;
+    let historyKey = '', historyEpoch = 0, legacyChat = false;
+    const chatDrafts = new Map(), pendingEdits = new Map();
+    function chatScope() {
+        if (legacyChat) return {legacy:true};
+        if (viewMode === 'article') return {};
+        if (!expandedSectionId) return null;
+        const scope = {section_id:expandedSectionId};
+        if (sectionImageEdit?.tab === 'prompt' && sectionImageEdit.sectionId === expandedSectionId) {
+            scope.marker = sectionImageEdit.markerText;
         }
+        return scope;
+    }
+    function switchConversation() {
+        legacyChat = false;
+        loadChatHistory();
+    }
+    async function loadChatHistory(before=null) {
+        if (!chatSessionId) return;
+        const scope = chatScope(), key = JSON.stringify(scope);
+        const title = document.getElementById('scope-title');
+        title.textContent = legacyChat ? '旧版记录 · 只读' : !scope ? '请先放大段落' :
+            scope.marker != null ? '配图 · ' + scope.marker :
+            scope.section_id ? '段落 · ' + (sections.find(s=>s.id===scope.section_id)?.heading || '') : '全文';
+        title.title = title.textContent;
+        if (!before && key === historyKey) return;
+        const epoch = ++historyEpoch;
+        const container = document.getElementById('chat-messages'), input = document.getElementById('chat-input');
+        if (!before) {
+            if (historyKey) chatDrafts.set(historyKey, input.value);
+            input.value = chatDrafts.get(key) || '';
+            input.disabled = legacyChat;
+            document.getElementById('chat-legacy').textContent = legacyChat ? '返回当前对话' : '旧版记录';
+            document.getElementById('chat-input-area').style.display = legacyChat ? 'none' : '';
+            historyKey = key;
+            container.replaceChildren();
+        }
+        if (!scope) return;
         try {
-            const r = await fetch(`/messages/${sessionId}`);
-            if (!r.ok) return;
+            const r = await fetch('/writing/tasks/' + TASK_ID + '/history', {
+                method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({...scope,before})
+            });
+            if (!r.ok) throw await responseError(r);
             const msgs = await r.json();
-            container.innerHTML = '';
-            msgs.forEach(m => appendChatMsg(m.role, m.content));
-            container.scrollTop = container.scrollHeight;
+            if (epoch !== historyEpoch) return;
+            container.querySelector('.history-more')?.remove();
+            const height = container.scrollHeight, top = container.scrollTop;
+            const tail = before ? Array.from(container.childNodes) : [];
+            container.replaceChildren();
+            if (msgs.length === 60) {
+                const btn = document.createElement('button');
+                btn.className = 'history-more';
+                btn.textContent = '查看更早记录';
+                btn.onclick = () => loadChatHistory(msgs[0].id);
+                container.append(btn);
+            }
+            for (const m of msgs) {
+                appendChatMsg(m.role, m.content);
+                appendReference(m.writing_reference);
+                if (m.writing_decision) appendChatMsg('', '修改建议' + m.writing_decision, true);
+            }
+            container.append(...tail);
+            if (!before && pendingEdits.has(key)) {
+                const {target, proposal} = pendingEdits.get(key);
+                offerChatEdit(target, proposal, false);
+            }
+            container.scrollTop = before ? top + container.scrollHeight-height : container.scrollHeight;
         } catch(e) {
-            console.error('加载对话历史失败', e);
+            if (epoch === historyEpoch) appendChatMsg('', '历史加载失败，请切换后重试。',true);
         }
+    }
+
+    function appendReference(ref) {
+        if (!ref) return;
+        const container = document.getElementById('chat-messages');
+        const details = document.createElement('details');
+        details.className = 'chat-references';
+        const summary = document.createElement('summary');
+        summary.textContent = '本轮参考' + (ref.reduced?.length ? ' · 已精简辅助材料' : '');
+        details.append(summary);
+        const line = text => {const p=document.createElement('p'); p.textContent=text; details.append(p)};
+        line(ref.scope + ' · ' + ref.intent);
+        line(ref.model + (ref.fallback ? '（回退）' : '') + ' · 输入 ' + ref.characters + ' 字符');
+        if (ref.basis?.length) line('写作依据 · ' + ref.basis.join('、'));
+        if (ref.searches) line('联网查询 ' + ref.searches + ' 次');
+        if (ref.reduced?.length) line('已精简或省略 ' + ref.reduced.join('、'));
+        for (const item of ref.used || []) line(item.label + ' · ' + item.size + ' 字符\n' + item.snippet);
+        container.append(details);
+        container.scrollTop = container.scrollHeight;
     }
 
     function appendChatMsg(role, content, isSystemHint) {
@@ -1727,17 +1883,17 @@
         const prevHTML = preview.innerHTML;
         preview.innerHTML = '<p style="color:#9e9e9e;font-family:sans-serif;font-size:13px">排版优化中...</p>';
         try {
-            const r = await fetch(`/writing/tasks/${TASK_ID}/format_content`, {method: 'POST'});
-            if (!r.ok) throw new Error(await r.text());
+            const r = await fetch(`/writing/tasks/${TASK_ID}/format_content?expected_version=${articleVersion}`, {method: 'POST'});
+            if (!r.ok) throw await responseError(r);
             const d = await r.json();
-            currentContent = d.content;
-            exitEditMode(d.content);
+            exitEditMode(d.content, d.version);
             M.toast({html: '排版优化完成', classes: 'indigo'});
             // Auto-trigger quality evaluation after formatting
             runEvaluation();
+            return true;
         } catch (e) {
             preview.innerHTML = prevHTML;
-            M.toast({html: '排版失败：' + e.message, classes: 'orange'});
+            M.toast({html: '排版失败：' + escHtml(e.message), classes: 'orange', displayLength:8000});
         }
     }
 
@@ -1764,6 +1920,7 @@
             sections = [];
         }
         renderSectionsContent();
+        loadChatHistory();
         updateViewToggle();
     }
 
@@ -1790,7 +1947,7 @@
         }
         const confirmedCount = sections.filter(s => s.status === 'confirmed').length;
         const draftCount = sections.filter(s => s.status === 'draft').length;
-        const mergeDisabled = (confirmedCount + draftCount) === 0;
+        const mergeDisabled = !sections.some(canMergeSection);
 
         if (expandedSectionId && !sections.some(s => s.id === expandedSectionId)) {
             expandedSectionId = null;
@@ -1867,7 +2024,7 @@
         container.innerHTML += `
         <div style="padding:12px 0 24px;display:flex;justify-content:flex-end;gap:8px;align-items:center">
             <span style="font-size:12px;color:#9e9e9e">${confirmedCount} 段已确认，${draftCount} 段草稿</span>
-            <button class="btn indigo waves-effect waves-light btn-small" onclick="mergeToFullArticle()" ${mergeDisabled ? 'disabled' : ''} title="将所有草稿/已确认段落合并为完整文章">合并为全文</button>
+            <button class="btn indigo waves-effect waves-light btn-small" onclick="mergeToFullArticle()" ${mergeDisabled ? 'disabled' : ''} title="按目录顺序用已保存的草稿和已确认段落替换全文">合并为全文</button>
         </div>`;
 
         renderSectionEditPortal();
@@ -2129,6 +2286,7 @@
             imageUrl: (existing && existing.image_url) || null,
             busy: false, busyLabel: '',
         };
+        switchConversation();
         renderSectionsContent();
     }
 
@@ -2136,11 +2294,13 @@
         if (!sectionImageEdit) return;
         syncImageDraftPrompt();
         sectionImageEdit.tab = tab;
+        switchConversation();
         renderImageEditPortal();
     }
 
     function closeImageEditWindow() {
         sectionImageEdit = null;
+        switchConversation();
         renderSectionsContent();
     }
 
@@ -2178,7 +2338,7 @@
             if (!sectionImageEdit || sectionImageEdit.sectionId !== sectionId || sectionImageEdit.markerText !== markerText) return;
             sectionImageEdit.draftPrompt = data.prompt;
         } catch (e) {
-            M.toast({html: '生成失败：' + e.message, classes: 'red'});
+            M.toast({html: '生成失败：' + escHtml(e.message), classes: 'red', displayLength:8000});
         } finally {
             if (sectionImageEdit && sectionImageEdit.sectionId === sectionId && sectionImageEdit.markerText === markerText) {
                 sectionImageEdit.busy = false;
@@ -2263,6 +2423,7 @@
         if (sectionImageEdit && sectionImageEdit.sectionId !== expandedSectionId) {
             sectionImageEdit = null;
         }
+        switchConversation();
         renderSectionsContent();
         // Expand itself renders instantly; the eye-icons for markers with a saved image
         // fade in a beat later once this resolves, rather than blocking the expand animation
@@ -2288,41 +2449,22 @@
         const origHtml = preview ? preview.innerHTML : '';
         if (preview) preview.innerHTML = '<span style="color:#9e9e9e;font-size:13px">生成中...</span>';
         try {
-            const resp = await fetch(`/writing/tasks/${TASK_ID}/sections/${sectionId}/generate`, {method: 'POST'});
-            if (!resp.ok) throw new Error(await resp.text());
-            const reader = resp.body.getReader();
-            const decoder = new TextDecoder();
-            // 生成不再跑大纲一致性检查（见 writing.py:generate_section_content 的注释）——
-            // 这里的 SSE 帧只有正文分片，不用再按 type 区分信号帧。
-            let buffer = '', fullContent = '', finished = false;
-            while (!finished) {
-                const {done, value} = await reader.read();
-                if (done) break;
-                buffer += decoder.decode(value, {stream: true});
-                const lines = buffer.split('\n');
-                buffer = lines.pop();
-                for (const line of lines) {
-                    if (line.startsWith('data: ')) {
-                        const raw = line.slice(6);
-                        if (raw === '[DONE]') { finished = true; break; }
-                        fullContent += decodeSseData(raw);
-                        if (preview) preview.innerHTML = `<span style="color:#9e9e9e;font-size:13px">生成中... ${fullContent.length} 字</span>`;
-                    }
-                }
-            }
+            await sseStream(`/writing/tasks/${TASK_ID}/sections/${sectionId}/generate?expected_revision=${encodeURIComponent(sections.find(s=>s.id===sectionId).updated_at)}`, 'POST', (_, size) => {
+                if (preview) preview.textContent = '生成中… ' + size + ' 字符';
+            });
             await loadSections(TASK_ID);
             M.toast({html: '段落已生成', classes: 'indigo'});
         } catch (e) {
             if (preview) preview.innerHTML = origHtml;
-            M.toast({html: '生成失败：' + e.message, classes: 'red'});
+            M.toast({html: '生成失败：' + escHtml(e.message), classes: 'red', displayLength:8000});
         }
     }
 
     async function formatSection(sectionId) {
         if (!TASK_ID) return;
         try {
-            const r = await fetch(`/writing/tasks/${TASK_ID}/sections/${sectionId}/format`, {method: 'POST'});
-            if (!r.ok) throw new Error(await r.text());
+            const r = await fetch(`/writing/tasks/${TASK_ID}/sections/${sectionId}/format?expected_revision=${encodeURIComponent(sections.find(s=>s.id===sectionId).updated_at)}`, {method: 'POST'});
+            if (!r.ok) throw await responseError(r);
             await loadSections(TASK_ID);
             M.toast({html: '段落排版完成', classes: 'indigo'});
         } catch (e) {
@@ -2339,14 +2481,16 @@
             const r = await fetch(`/writing/tasks/${TASK_ID}/sections/${sectionId}`, {
                 method: 'PATCH',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({status: newStatus})
+                body: JSON.stringify({status: newStatus, expected_revision: sec.updated_at})
             });
-            if (!r.ok) throw new Error(await r.text());
+            if (!r.ok) throw await responseError(r);
             const d = await r.json().catch(() => ({}));
             await loadSections(TASK_ID);
             // 后端比较持久化基线；重复确认、微调或无效建议均返回 null。
             if (newStatus === 'confirmed' && d.outline_review) {
                 openOutlineReviewModal(d.outline_review);
+            } else if (d.review_notice) {
+                M.toast({html: escHtml(d.review_notice), classes:'orange', displayLength:8000});
             } else {
                 M.toast({html: newStatus === 'confirmed' ? '已确认' : '已取消确认', classes: 'indigo'});
             }
@@ -2369,7 +2513,7 @@
         showBusy('处理中…');
         try {
             const r = await fetch(`/writing/tasks/${TASK_ID}/sections/${sectionId}/dismiss_stale`, {method: 'POST'});
-            if (!r.ok) throw new Error(await r.text());
+            if (!r.ok) throw await responseError(r);
             await loadSections(TASK_ID);
         } catch (e) {
             M.toast({html: '操作失败：' + e.message, classes: 'red'});
@@ -2383,7 +2527,7 @@
     function openSectionEditWindow(sectionId) {
         const sec = sections.find(s => s.id === sectionId);
         if (!sec || sec.status === 'confirmed' || sec.id !== expandedSectionId || sectionDraftEdit) return;
-        sectionDraftEdit = { sectionId, draftContent: sec.content || '' };
+        sectionDraftEdit = { sectionId, revision: sec.updated_at, draftContent: sec.content || '' };
         renderSectionsContent();
     }
 
@@ -2400,9 +2544,9 @@
             const r = await fetch(`/writing/tasks/${TASK_ID}/sections/${sectionId}`, {
                 method: 'PATCH',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({content: draftContent})
+                body: JSON.stringify({content: draftContent, expected_revision: sectionDraftEdit.revision})
             });
-            if (!r.ok) throw new Error(await r.text());
+            if (!r.ok) throw await responseError(r);
             const d = await r.json().catch(() => ({}));
             sectionDraftEdit = null;
             await loadSections(TASK_ID);
@@ -2430,7 +2574,7 @@
 
     function updateViewToggle() {
         const btn = document.getElementById('btn-view-toggle');
-        if (!sections || sections.length === 0) {
+        if (editorMode === 'edit' || generatingArticle || !sections?.length) {
             btn.style.display = 'none';
             return;
         }
@@ -2440,6 +2584,7 @@
 
     function showArticleView() {
         viewMode = 'article';
+        switchConversation();
         syncWritingFocusControls();
         document.getElementById('sections-container').style.display = 'none';
         // A section's draft-edit window is sections-view-only — hide it (state stays intact
@@ -2460,7 +2605,9 @@
     }
 
     function showSectionsView() {
+        if (editorMode === 'edit' || generatingArticle) return;
         viewMode = 'sections';
+        switchConversation();
         document.getElementById('content-preview').style.display = 'none';
         document.getElementById('content-empty').style.display = 'none';
         document.getElementById('content-textarea').style.display = 'none';
@@ -2474,40 +2621,57 @@
         updateEditArticleButtonVisibility();
     }
 
+    function canMergeSection(section) {
+        return ['draft', 'confirmed'].includes(section.status) && !!section.content?.trim();
+    }
+
     async function mergeToFullArticle() {
-        if (!TASK_ID) return;
-        if (currentContent && !confirm('合并为全文会用分段拼接的内容完全替换掉当前已有的全文内容，且无法撤销，确定继续吗？')) {
+        if (!TASK_ID || viewMode !== 'sections' || mergingArticle || generatingArticle || editorMode === 'edit') return;
+        if (sectionDraftEdit) {
+            const saved = sections.find(s => s.id === sectionDraftEdit.sectionId)?.content || '';
+            if (sectionDraftEdit.draftContent.replace(/\r\n?/g, '\n') !== saved.replace(/\r\n?/g, '\n')) {
+                M.toast({html: '段落有未保存的修改，请先选择“替换原文”或“取消替换”，再合并。', classes: 'orange'});
+                return;
+            }
+        }
+        const skipped = sections.filter(s => !canMergeSection(s));
+        const count = sections.length - skipped.length;
+        if (!count) {
+            M.toast({html: '没有可合并的段落内容', classes: 'orange'});
             return;
         }
+        const lines = [
+            '合并将完全替换当前全文，原有全文内容会丢失。请先备份需要保留的内容。',
+            `将按目录顺序合并 ${count} 个已保存的段落（含草稿）。分段正文和确认状态保持不变。`
+        ];
+        if (skipped.length) {
+            const names = skipped.slice(0, 5).map(s => s.heading.slice(0, 36)).join('、');
+            lines.push(`将跳过 ${skipped.length} 个无可用正文的段落：${names}${skipped.length > 5 ? '…' : ''}`);
+        }
+        if (!confirm(lines.join('\n\n') + '\n\n确定合并并替换全文吗？')) return;
+
+        mergingArticle = true;
+        showBusy('正在合并为全文…');
         try {
-            const r = await fetch(`/writing/tasks/${TASK_ID}/full_content`);
-            if (!r.ok) throw new Error(await r.text());
-            const d = await r.json();
-            if (!d.content) {
-                M.toast({html: '没有可合并的段落内容', classes: 'orange'}); return;
-            }
-            // Save as main article content
-            const sr = await fetch(`/writing/tasks/${TASK_ID}/content`, {
+            const r = await fetch(`/writing/tasks/${TASK_ID}/full_content`, {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({content: d.content})
+                body: JSON.stringify({
+                    confirmed: true, expected_version: articleVersion,
+                    section_revisions: sections.map(s => s.merge_revision)
+                })
             });
-            if (!sr.ok) throw new Error('保存失败');
-            currentContent = d.content;
-            const skipped = d.skipped_headings || [];
-            const skipMsg = skipped.length ? `，跳过未生成：${skipped.join('、')}` : '';
-            M.toast({
-                html: `已合并 ${d.section_count} 个段落为全文${skipMsg}，切换到全文视图`,
-                classes: 'indigo',
-                displayLength: skipped.length ? 6000 : 4000,
-            });
+            if (!r.ok) throw await responseError(r);
+            const d = await r.json();
             showArticleView();
-            exitEditMode(d.content);
-            // Keep merged article in sync with the generate/chat paths, which both
-            // auto-format + auto-evaluate after saving new content.
-            await applyFormatting();
+            exitEditMode(d.content, d.version);
+            M.toast({html: `已将 ${d.section_count} 个段落合并为全文`, classes: 'indigo'});
+            runEvaluation();
         } catch (e) {
-            M.toast({html: '合并失败：' + e.message, classes: 'red'});
+            M.toast({html: '合并失败：' + escHtml(e.message), classes: 'red', displayLength: 8000});
+        } finally {
+            mergingArticle = false;
+            hideBusy();
         }
     }
 
@@ -2543,12 +2707,11 @@
         let accumulated = '';
         try {
             await sseStream(`/writing/tasks/${TASK_ID}/distill_style`, 'POST', chunk => {
-                if (chunk.startsWith('[ERROR]')) throw new Error(chunk.slice(7).trim());
                 accumulated += chunk;
                 skillsEl.innerHTML = `
                     <div class="eval-report-title">风格技能手册（生成中）</div>
                     <div class="eval-report-body">${escHtml(accumulated)}</div>`;
-            });
+            }, () => { accumulated = ''; skillsEl.innerHTML = ''; });
             statusEl.textContent = '✅ 风格技能手册已生成，写作 Agent 将自动调用';
             skillsEl.innerHTML = `
                 <div class="eval-report-title">风格技能手册</div>
@@ -2626,7 +2789,7 @@
                         }
                     } else if (evt.type === 'complete') {
                         renderEvalResults(resultsEl, readability, style, evt.overall_score);
-                        statusEl.textContent = `✅ 评估完成（${scopeLabel}）`;
+                        statusEl.textContent = '✅ 评估完成（' + scopeLabel + '）' + (evt.reduced ? ' · 已精简辅助参考' : '');
                     }
                 }
             }
@@ -2691,55 +2854,374 @@
     }
 
     // ---- SSE helper ----
-    async function sseStream(url, method, onChunk) {
-        const resp = await fetch(url, {method: method || 'GET'});
-        if (!resp.ok) throw new Error(await resp.text());
+    async function responseError(resp) {
+        const data = await resp.json().catch(() => ({}));
+        return new Error(typeof data.detail === 'string' ? data.detail : '请求失败，请稍后重试');
+    }
+
+    // Control frames are raw. Generated prose is always a JSON string.
+    async function sseStream(url, method, onChunk, onReset, body) {
+        const resp = await fetch(url, {method: method || 'GET', body});
+        if (!resp.ok) throw await responseError(resp);
+        if (resp.headers.get('X-Writing-Reduced')) {
+            M.toast({html:'本次已精简辅助参考材料，保留完整写作目标和要求。', classes:'orange'});
+        }
         const reader = resp.body.getReader();
         const decoder = new TextDecoder();
-        let buffer = '', finished = false;
-        while (!finished) {
-            const {done, value} = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, {stream: true});
-            const lines = buffer.split('\n');
-            buffer = lines.pop();
-            for (const line of lines) {
-                if (line.startsWith('data: ')) {
-                    const raw = line.slice(6);
-                    if (raw === '[DONE]') { finished = true; break; }
-                    onChunk(decodeSseData(raw));
+        let buffer = '', prefix = '', chapter = '';
+        try {
+            while (true) {
+                const {done, value} = await reader.read();
+                if (done) throw new Error('连接中断，未收到完整结果，请重试');
+                buffer += decoder.decode(value, {stream: true});
+                const lines = buffer.split('\n');
+                buffer = lines.pop();
+                for (const line of lines) {
+                    if (!line.startsWith('data: ')) continue;
+                    const raw = line.slice(6).trimEnd();
+                    if (raw === '[DONE]') return prefix + chapter;
+                    if (raw === '[CHAPTER]') {
+                        prefix += chapter + '\n\n';
+                        chapter = '';
+                        continue;
+                    }
+                    if (raw === '[RESET]') {
+                        chapter = '';
+                        if (onReset) onReset();
+                        continue;
+                    }
+                    const text = decodeSseData(raw);
+                    if (text.startsWith('[ERROR]')) throw new Error(text.slice(7).trim());
+                    chapter += text;
+                    onChunk(text, prefix.length + chapter.length);
                 }
             }
+        } finally {
+            await reader.cancel().catch(() => {});
         }
+    }
+
+    async function generateInto(textarea, url, method, body) {
+        const original = textarea.value;
+        let text = '';
+        try {
+            await sseStream(url, method, chunk => {
+                text += chunk;
+                textarea.value = text;
+            }, () => { text = ''; textarea.value = original; }, body);
+        } catch (err) {
+            textarea.value = original;
+            throw err;
+        }
+    }
+
+    let learningTimer, learningEpoch = 0;
+    async function loadLearning(action, target='', indices=[]) {
+        if (!TASK_ID) return;
+        const panel = document.getElementById('learning-panel'), epoch = ++learningEpoch;
+        clearTimeout(learningTimer);
+        panel.setAttribute('aria-busy','true');
+        try {
+            const resp = await fetch('/writing/tasks/' + TASK_ID + '/learning', action ? {
+                method:'POST', headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({action,target,indices})
+            } : {});
+            if (!resp.ok) throw await responseError(resp);
+            const data = await resp.json();
+            if (epoch !== learningEpoch) return;
+            const {candidate, versions, sections:rows, status} = data;
+            const pending = status === 'pending';
+            const button = (name, label, id='', cls='') =>
+                '<button type="button" class="'+cls+'" data-action="'+name+'" data-target="'+escHtml(id)+'">'+label+'</button>';
+            const evidence = r => '<blockquote>'+escHtml(r.heading)+' · '+escHtml(r.quote)+'</blockquote>';
+            const rules = list => list.map(r=>'<p>'+escHtml(r.rule)+'</p>'+evidence(r)).join('') || '<p>未启用规则</p>';
+            const count = rows.filter(r=>r.enabled && !r.oversized).length;
+            const ready = rows.filter(r=>r.ready && r.enabled && !r.oversized).length;
+            let html = '<details><summary>参与学习 '+count+' 段 · 已索引 '+ready+' 段</summary>';
+            for (const row of rows) {
+                html += '<div class="sample-row"><span class="sample-name">'+escHtml(row.heading)+'</span>' +
+                    (row.oversized ? '超过 12,000 字符，已跳过' :
+                        (row.enabled ? row.ready ? '已索引' : '待索引' : '已停用') +
+                        button(row.enabled?'disable':'enable', row.enabled?'停用':'启用',row.id))+'</div>';
+            }
+            html += '</details>';
+            if (pending) html += '<p>正在学习定稿，可以关闭窗口继续写作。</p>';
+            else {
+                if (status === 'failed') html += '<p>上次学习未完成。请检查定稿或稍后重试。</p>';
+                if (ready < count || status === 'failed') html += button('index','补建索引 / 重试');
+                if (count) html += button('extract','立即提炼写作习惯');
+            }
+            if (candidate && !pending) {
+                html += '<strong style="display:block;margin-top:10px">待核对的新规则</strong><p>勾选后将替换当前规则，未勾选的规则不生效。</p>';
+                candidate.rules.forEach((r,i)=>{
+                    html += '<label><input type="checkbox" value="'+i+'"><span>'+escHtml(r.rule)+'</span></label>'+evidence(r);
+                });
+                html += button('accept','启用所选规则',candidate.id,'apply-habits') + button('discard','放弃本次建议',candidate.id);
+            }
+            if (versions.length) {
+                html += '<details><summary>当前规则 · '+versions[0].rules.length+' 条</summary>'+
+                    rules(versions[0].rules)+(versions[0].rules.length ? button('clear','停用全部规则'):'')+'</details>';
+                versions.slice(1).forEach((v,i)=>{
+                    html += '<details><summary>之前第 '+(i+1)+' 版 · '+v.rules.length+' 条</summary>'+
+                        rules(v.rules)+button('rollback','恢复此版本',v.id)+'</details>';
+                });
+            }
+            html += '<p>段落停用或取消确认后不再参与取样。已核准的规则独立保留，可随时停用或恢复。各项操作单独保存。</p>';
+            panel.innerHTML = html;
+            if (pending) learningTimer = setTimeout(()=>{
+                if (document.getElementById('modal-style-req').classList.contains('open')) loadLearning();
+            },3500);
+        } catch(err) {
+            if (epoch !== learningEpoch) return;
+            if (!panel.children.length) panel.textContent = err.message;
+            else M.toast({html:escHtml(err.message), classes:'orange'});
+        } finally {
+            if (epoch === learningEpoch) panel.removeAttribute('aria-busy');
+        }
+    }
+
+    function initLearning() {
+        const panel = document.getElementById('learning-panel');
+        panel.addEventListener('click',e=>{
+            const btn = e.target.closest('button[data-action]');
+            if (!btn || panel.hasAttribute('aria-busy')) return;
+            const {action,target} = btn.dataset;
+            const indices = Array.from(panel.querySelectorAll('input:checked'), el=>Number(el.value));
+            if (action === 'accept' && !indices.length) {
+                M.toast({html:'请先勾选要启用的规则。',classes:'orange'});
+                return;
+            }
+            if (['clear','rollback'].includes(action) && !confirm('确定更换当前生效的写作习惯吗？')) return;
+            if (action === 'extract' && !confirm('将从已启用的定稿中取样，重新生成待核对的建议。已核准规则不受影响，继续吗？')) return;
+            loadLearning(action,target,indices);
+        });
+    }
+
+    let sampleTimer;
+    async function loadStyleSamples() {
+        clearTimeout(sampleTimer);
+        if (!TASK_ID) return;
+        const list = document.getElementById('style-samples');
+        try {
+            const resp = await fetch(`/writing/tasks/${TASK_ID}/style_sources`);
+            if (!resp.ok) throw await responseError(resp);
+            const rows = await resp.json();
+            list.innerHTML = rows.map(row => {
+                const pending = row.status === 'pending', failed = row.status === 'failed';
+                const status = pending ? '索引中' : failed ? '索引失败' : row.enabled ? '已启用' : '已停用';
+                const action = (key, label) => `<button type="button" data-action="${key}">${label}</button>`;
+                return `<div class="sample-row" data-id="${escHtml(row.id)}">
+                    <span class="sample-name" title="${escHtml(row.name)}">${escHtml(row.name)}</span>
+                    <span>${row.size} 字符 · ${status}</span>
+                    ${action('view','查看')}
+                    ${failed ? action('retry','重试') : pending ? '' : row.enabled ? action('disable','停用') : action('enable','启用')}
+                    ${action('delete','删除')}</div>`;
+            }).join('') || '暂无范文';
+            if (rows.some(r => r.status === 'pending')) {
+                sampleTimer = setTimeout(() => {
+                    if (document.getElementById('modal-style-req').classList.contains('open')) loadStyleSamples();
+                }, 3000);
+            }
+        } catch (err) {
+            list.textContent = err.message;
+        }
+    }
+
+    function initStyleSamples() {
+        const preview = document.getElementById('sample-preview');
+        async function request(btn, path, body) {
+            btn.disabled = true;
+            try {
+                const viewing = path.endsWith('/view');
+                const url = `/writing/tasks/${TASK_ID}/style_sources` + (viewing ? path.slice(0,-5) : path);
+                const resp = await fetch(url, {method: viewing ? 'GET' : 'POST', body});
+                if (!resp.ok) throw await responseError(resp);
+                const data = await resp.json();
+                preview.hidden = !viewing;
+                preview.textContent = viewing ? data.content : '';
+                if (viewing) return;
+                if (!path) {
+                    document.getElementById('style-url-input').value = '';
+                    document.getElementById('style-file-input').value = '';
+                    document.getElementById('style-file-name').textContent = '';
+                }
+                if (data.queued === false) M.toast({html:'无法启动索引，请检查后台服务后重试', classes:'orange'});
+                document.getElementById('eval-skills-display').innerHTML = '';
+                await loadStyleSamples();
+            } catch (err) {
+                M.toast({html:escHtml(err.message), classes:'red', displayLength:7000});
+            } finally {
+                btn.disabled = false;
+            }
+        }
+        document.getElementById('btn-add-sample').addEventListener('click', function () {
+            const url = document.getElementById('style-url-input').value.trim();
+            const file = document.getElementById('style-file-input').files[0];
+            if (!url && !file) return M.toast({html:'请先填写网址或选择一份范文'});
+            if (url && file) return M.toast({html:'请仅保留网址或文件中的一项'});
+            const body = new FormData();
+            body.append(url ? 'url' : 'file', url || file);
+            request(this, '', body);
+        });
+        document.getElementById('style-samples').addEventListener('click', e => {
+            const btn = e.target.closest('button[data-action]');
+            if (!btn) return;
+            const action = btn.dataset.action;
+            if (action === 'view' && !preview.hidden && preview.dataset.id === btn.parentNode.dataset.id) {
+                preview.hidden = true;
+                return;
+            }
+            if (action === 'delete' && !confirm('删除这篇风格范文和它的索引？')) return;
+            preview.dataset.id = btn.parentNode.dataset.id;
+            request(btn, '/' + preview.dataset.id + '/' + action);
+        });
+    }
+
+    // Keep replacement text outside the chat markup. Only the dialog button can approve it.
+    function displayRevision(element, text, other, label) {
+        const chars = Array.from(text), baseline = Array.from(other);
+        let start = 0, end = 0;
+        while (start < chars.length && chars[start] === baseline[start]) start++;
+        while (end < Math.min(chars.length, baseline.length) - start &&
+               chars[chars.length - end - 1] === baseline[baseline.length - end - 1]) end++;
+        const mark = document.createElement('mark');
+        mark.textContent = chars.slice(start, chars.length - end).join('');
+        element.replaceChildren(chars.slice(0, start).join(''), mark, chars.slice(chars.length - end).join(''));
+        document.getElementById(element.id + '-label').textContent = label + ' · ' + chars.length + ' 字符';
+    }
+
+    function offerChatEdit(target, proposal, autoOpen=true) {
+        const sectionId = target.sectionId || null;
+        if (proposal.section_id !== sectionId || !proposal.content?.trim()) return;
+        const key = JSON.stringify(sectionId ? {section_id:sectionId} : {});
+        pendingEdits.set(key, {target, proposal});
+        document.querySelector('#chat-messages .chat-review-open')?.remove();
+        const dialog = document.getElementById('chat-review');
+        const accept = document.getElementById('chat-review-apply');
+        const cancel = document.getElementById('chat-review-cancel');
+        const notice = document.getElementById('chat-review-notice');
+        const original = document.getElementById('chat-review-original');
+        const proposed = document.getElementById('chat-review-proposed');
+        const container = document.getElementById('chat-messages');
+        const button = document.createElement('button');
+        button.className = 'btn-flat indigo-text chat-review-open';
+        button.type = 'button';
+        button.textContent = sectionId ? '查看段落修改' : '查看全文修改';
+        container.appendChild(button);
+        container.scrollTop = container.scrollHeight;
+        const sameTarget = () => sectionId
+            ? viewMode === 'sections' && expandedSectionId === sectionId && !sectionImageEdit
+            : viewMode === 'article';
+        const getSection = () => sections.find(s => s.id === sectionId);
+        function conflict() {
+            if (!sameTarget()) return '请回到提出这份建议的' + (sectionId ? '段落' : '全文视图') + '查看。';
+            const row = getSection();
+            if (sectionId && (!row || row.status === 'confirmed')) return '段落已确认或不可用，请先恢复为可编辑状态。';
+            const current = sectionId ? row.content || '' : currentContent;
+            if (current !== proposal.original) return '原文已变化，请重新请求修改。';
+            const draft = sectionId ? sectionDraftEdit?.draftContent
+                : editorMode === 'edit' ? document.getElementById('content-textarea').value : null;
+            if (draft != null && draft.replace(/\r\n?/g,'\n') !== current.replace(/\r\n?/g,'\n')) {
+                return '编辑框有未保存的草稿。请先关闭预览并处理草稿。若已保存新正文，请重新请求修改。';
+            }
+            return '';
+        }
+        const endpoint = `/writing/tasks/${TASK_ID}/chat_previews/${encodeURIComponent(proposal.id)}`;
+        async function decide(confirmed) {
+            if (cancel.disabled || !dialog.open) return;
+            const warning = conflict();
+            if (confirmed && warning) {
+                accept.disabled = true;
+                notice.textContent = warning;
+                return;
+            }
+            accept.disabled = cancel.disabled = true;
+            try {
+                const resp = await fetch(endpoint, {
+                    method:'POST', headers:{'Content-Type':'application/json'},
+                    body:JSON.stringify({section_id:sectionId, confirmed,
+                        content:confirmed ? proposal.content : ''})
+                });
+                if (!resp.ok) throw await responseError(resp);
+                const result = await resp.json();
+                if (confirmed && !result.saved) throw new Error('保存未完成，请刷新核对原文。');
+                dialog.close();
+                pendingEdits.delete(key);
+                button.remove();
+                if (!confirmed) {
+                    appendChatMsg('', '已放弃建议，正文未变动。', true);
+                    return;
+                }
+                if (sectionId) {
+                    if (sectionDraftEdit?.sectionId === sectionId) sectionDraftEdit.draftContent = proposal.content;
+                    await loadSections(TASK_ID);
+                    if (sectionDraftEdit?.sectionId === sectionId && getSection()?.content === proposal.content) {
+                        sectionDraftEdit.revision = getSection().updated_at;
+                    }
+                    appendChatMsg('', '已保存段落修改。', true);
+                } else {
+                    exitEditMode(proposal.content, result.version);
+                    appendChatMsg('', '已保存全文修改。', true);
+                    runEvaluation();
+                }
+            } catch (err) {
+                notice.textContent = err.message;
+                cancel.disabled = false;
+            }
+        }
+        button.onclick = () => {
+            if (dialog.open) return;
+            if (!sameTarget()) {
+                M.toast({html:escHtml(conflict()), classes:'orange'});
+                return;
+            }
+            const warning = conflict();
+            document.getElementById('chat-review-title').textContent =
+                sectionId ? '核对段落修改 · ' + (getSection()?.heading || '') : '核对全文修改';
+            displayRevision(original, proposal.original, proposal.content, '已保存的原文');
+            displayRevision(proposed, proposal.content, proposal.original, '建议替换为');
+            notice.textContent = warning || '高亮显示首尾改动之间的内容。确认后将保存建议稿。';
+            accept.textContent = sectionId ? '确认替换本段' : '确认替换全文';
+            accept.disabled = !!warning;
+            cancel.disabled = false;
+            accept.onclick = () => decide(true);
+            cancel.onclick = () => decide(false);
+            dialog.oncancel = e => { if (cancel.disabled) e.preventDefault(); };
+            dialog.onclose = () => {
+                // A queued close event can arrive after a newer preview is already open.
+                if (dialog.open) return;
+                original.replaceChildren();
+                proposed.replaceChildren();
+                accept.onclick = cancel.onclick = null;
+            };
+            dialog.showModal();
+            for (const panel of [original, proposed]) {
+                panel.scrollTop = Math.max(0, panel.querySelector('mark').offsetTop - 65);
+            }
+        };
+        if (autoOpen && sameTarget() && !dialog.open) button.click();
     }
 
     function initChatPanel() {
         const sendBtn = document.getElementById('btn-chat-send');
         const input = document.getElementById('chat-input');
 
+        document.getElementById('chat-legacy').onclick = () => {
+            legacyChat = !legacyChat;
+            loadChatHistory();
+        };
         async function sendMessage() {
             const msg = input.value.trim();
-            if (!msg || !chatSessionId) return;
-
-            // Three-tier scope: an open image-edit panel on the Prompt tab with a non-empty
-            // draft takes priority over the expanded section, which takes priority over the
-            // whole document. This lets "AI 对话" retarget to the image prompt currently being
-            // edited without opening a separate conversation thread.
-            let target = { type: 'whole' };
-            if (sectionImageEdit && sectionImageEdit.tab === 'prompt' && (sectionImageEdit.draftPrompt || '').trim()) {
-                if (sectionImageEdit.busy) {
-                    M.toast({html: 'Prompt 正在处理中，请稍后再发送', classes: 'orange'});
-                    return;
-                }
-                target = { type: 'imagePrompt', sectionId: sectionImageEdit.sectionId, markerText: sectionImageEdit.markerText };
-            } else if (viewMode === 'sections') {
-                if (!expandedSectionId) {
-                    M.toast({html: '请先放大一个段落窗口，再发送 AI 对话消息；或切换到全文视图以针对整篇文章对话', classes: 'orange', displayLength: 5000});
-                    return;
-                }
-                target = { type: 'section', sectionId: expandedSectionId };
+            if (!msg || !chatSessionId || sendBtn.disabled || legacyChat) return;
+            const scope = chatScope(), key = JSON.stringify(scope);
+            if (!scope) {
+                M.toast({html:'请先放大段落，或切换到全文视图。',classes:'orange'});
+                return;
             }
-
+            if (scope.marker != null && sectionImageEdit.busy) return;
+            const target = {type:scope.marker != null ? 'imagePrompt' : scope.section_id ? 'section' : 'whole',
+                            sectionId:scope.section_id, markerText:scope.marker};
+            ++historyEpoch;
             input.value = '';
             appendChatMsg('user', msg);
             sendBtn.disabled = true;
@@ -2755,66 +3237,50 @@
             try {
                 const formData = new FormData();
                 formData.append('message', msg);
-                let chatUrl, startMark, endMark;
+                let chatUrl;
                 if (target.type === 'imagePrompt') {
                     chatUrl = `/writing/tasks/${TASK_ID}/sections/${target.sectionId}/images/chat`;
                     formData.append('marker_text', target.markerText);
                     formData.append('current_prompt', sectionImageEdit.draftPrompt || '');
-                    startMark = '[IMAGE_PROMPT_UPDATE_START]'; endMark = '[IMAGE_PROMPT_UPDATE_END]';
                 } else if (target.type === 'section') {
                     chatUrl = `/writing/tasks/${TASK_ID}/sections/${target.sectionId}/chat`;
-                    startMark = '[SECTION_UPDATE_START]'; endMark = '[SECTION_UPDATE_END]';
                 } else {
                     chatUrl = `/writing/tasks/${TASK_ID}/chat`;
-                    startMark = '[WRITING_UPDATE_START]'; endMark = '[WRITING_UPDATE_END]';
                 }
 
                 const r = await fetch(chatUrl, { method:'POST', body:formData });
-                if (!r.ok) throw new Error('请求失败');
+                if (!r.ok) {
+                    if (r.status === 413 && !input.value && key === JSON.stringify(chatScope())) input.value = msg;
+                    throw await responseError(r);
+                }
                 const d = await r.json();
                 const answer = d.answer || '';
                 removeChatLoading(loadingId);
+                if (key !== JSON.stringify(chatScope())) {
+                    if (d.preview) pendingEdits.set(key,{target,proposal:d.preview});
+                    M.toast({html:'原对话已收到回复，切回对应位置查看。',classes:'indigo'});
+                    return;
+                }
+                ++historyEpoch;
 
-                const startIdx = answer.indexOf(startMark);
-                const endIdx = answer.indexOf(endMark);
-
-                if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
-                    const newContent = answer.slice(startIdx + startMark.length, endIdx).trim();
-                    const explanation = answer.slice(endIdx + endMark.length).trim();
-                    if (target.type === 'imagePrompt') {
-                        // Draft-only — never auto-saved. The user still has to click "保存" to
-                        // persist to writing_section_images.prompt, same as generate-prompt.
-                        if (sectionImageEdit && sectionImageEdit.sectionId === target.sectionId && sectionImageEdit.markerText === target.markerText) {
-                            sectionImageEdit.draftPrompt = newContent;
-                        }
-                        appendChatMsg('assistant', explanation || '✓ 已根据你的指令修改了这段 Prompt');
-                    } else if (target.type === 'section') {
-                        await fetch(`/writing/tasks/${TASK_ID}/sections/${target.sectionId}`, {
-                            method:'PATCH',
-                            headers:{'Content-Type':'application/json'},
-                            body: JSON.stringify({content: newContent})
-                        });
-                        await loadSections(TASK_ID);
-                        appendChatMsg('assistant', explanation || '✓ 已根据你的指令修改了该段落内容');
+                if (target.type === 'imagePrompt') {
+                    const start = '[IMAGE_PROMPT_UPDATE_START]', end = '[IMAGE_PROMPT_UPDATE_END]';
+                    const a = answer.indexOf(start), b = answer.indexOf(end);
+                    if (a >= 0 && b > a && sectionImageEdit?.sectionId === target.sectionId &&
+                        sectionImageEdit.markerText === target.markerText) {
+                        sectionImageEdit.draftPrompt = answer.slice(a + start.length, b).trim();
+                        appendChatMsg('assistant', answer.slice(b + end.length).trim() || '✓ 已修改配图提示词草稿');
                     } else {
-                        exitEditMode(newContent);
-                        currentContent = newContent;
-                        await fetch(`/writing/tasks/${TASK_ID}/content`, {
-                            method:'POST',
-                            headers:{'Content-Type':'application/json'},
-                            body: JSON.stringify({content: newContent})
-                        });
-                        appendChatMsg('assistant', explanation || '✓ 已根据你的指令修改了写作内容');
-                        appendChatMsg('', '✓ 写作内容已更新，正在排版优化...', true);
-                        await applyFormatting();
-                        appendChatMsg('', '✓ 排版优化完成', true);
+                        appendChatMsg('assistant', answer);
                     }
                 } else {
                     appendChatMsg('assistant', answer);
+                    if (d.preview) offerChatEdit(target, d.preview);
                 }
+                appendReference(d.reference);
             } catch(e) {
                 removeChatLoading(loadingId);
-                appendChatMsg('', '发送失败：' + e.message, true);
+                if (key === JSON.stringify(chatScope())) appendChatMsg('', '发送失败：' + e.message, true);
             } finally {
                 sendBtn.disabled = false;
                 if (target.type === 'imagePrompt' && sectionImageEdit && sectionImageEdit.sectionId === target.sectionId && sectionImageEdit.markerText === target.markerText) {
@@ -2842,6 +3308,9 @@
 
         document.getElementById('btn-style-req').addEventListener('click', function () {
             document.getElementById('style-req-textarea').value = localSettings.style_req;
+            document.getElementById('sample-preview').hidden = true;
+            loadStyleSamples();
+            loadLearning();
             M.Modal.getInstance(document.getElementById('modal-style-req')).open();
         });
         document.getElementById('btn-save-style').addEventListener('click', async function () {
@@ -2872,41 +3341,19 @@
             btn.disabled = true;
             btn.textContent = '生成中...';
             const textarea = document.getElementById('style-req-textarea');
-            textarea.value = '';
             try {
                 const formData = new FormData();
+                if (url && file) throw new Error('请仅保留网址或文件中的一项');
                 if (url) formData.append('url', url);
                 if (file) formData.append('file', file);
                 if (TASK_ID) formData.append('task_id', TASK_ID);
-                const resp = await fetch('/writing/generate_style', {method: 'POST', body: formData});
-                if (!resp.ok) {
-                    const err = await resp.json().catch(() => ({detail: '请求失败'}));
-                    throw new Error(err.detail || '请求失败');
-                }
-                const reader = resp.body.getReader();
-                const decoder = new TextDecoder();
-                let buffer = '';
-                let finished = false;
-                while (!finished) {
-                    const {done, value} = await reader.read();
-                    if (done) break;
-                    buffer += decoder.decode(value, {stream: true});
-                    const lines = buffer.split('\n');
-                    buffer = lines.pop();
-                    for (const line of lines) {
-                        if (line.startsWith('data: ')) {
-                            const raw = line.slice(6);
-                            if (raw === '[DONE]') { finished = true; break; }
-                            textarea.value += decodeSseData(raw);
-                        }
-                    }
-                }
+                await generateInto(textarea, '/writing/generate_style', 'POST', formData);
                 M.toast({html: '风格生成完成', classes: 'indigo'});
             } catch(e) {
-                M.toast({html: '生成失败：' + e.message, classes: 'red'});
+                M.toast({html: '生成失败：' + escHtml(e.message), classes: 'red', displayLength:8000});
             } finally {
                 btn.disabled = false;
-                btn.textContent = '生成风格';
+                btn.textContent = '生成风格描述';
             }
         });
 
@@ -2949,12 +3396,11 @@
             btn.disabled = true;
             btn.textContent = '生成中...';
             const textarea = document.getElementById('outline-textarea');
-            textarea.value = '';
             try {
-                await sseStream(`/writing/tasks/${TASK_ID}/generate_outline_from_toc`, 'POST', chunk => { textarea.value += chunk; });
+                await generateInto(textarea, `/writing/tasks/${TASK_ID}/generate_outline_from_toc`, 'POST');
                 M.toast({html: '大纲生成完成', classes: 'indigo'});
             } catch (e) {
-                M.toast({html: '生成失败：' + e.message, classes: 'red'});
+                M.toast({html: '生成失败：' + escHtml(e.message), classes: 'red', displayLength:8000});
             } finally {
                 btn.disabled = false;
                 btn.textContent = '从目录生成';
@@ -2992,12 +3438,11 @@
             btn.disabled = true;
             btn.textContent = '生成中...';
             const textarea = document.getElementById('toc-textarea');
-            textarea.value = '';
             try {
-                await sseStream(`/writing/tasks/${TASK_ID}/generate_toc`, 'POST', chunk => { textarea.value += chunk; });
+                await generateInto(textarea, `/writing/tasks/${TASK_ID}/generate_toc`, 'POST');
                 M.toast({html: '目录生成完成', classes: 'indigo'});
             } catch (e) {
-                M.toast({html: '生成失败：' + e.message, classes: 'red'});
+                M.toast({html: '生成失败：' + escHtml(e.message), classes: 'red', displayLength:8000});
             } finally {
                 btn.disabled = false;
                 btn.textContent = 'AI 生成目录';
@@ -3010,28 +3455,8 @@
             btn.disabled = true;
             btn.textContent = '生成中...';
             const textarea = document.getElementById('outline-textarea');
-            textarea.value = '';
             try {
-                const resp = await fetch(`/writing/tasks/${TASK_ID}/generate_outline`);
-                if (!resp.ok) { throw new Error('请求失败'); }
-                const reader = resp.body.getReader();
-                const decoder = new TextDecoder();
-                let buffer = '';
-                let finished = false;
-                while (!finished) {
-                    const {done, value} = await reader.read();
-                    if (done) break;
-                    buffer += decoder.decode(value, {stream: true});
-                    const lines = buffer.split('\n');
-                    buffer = lines.pop();
-                    for (const line of lines) {
-                        if (line.startsWith('data: ')) {
-                            const raw = line.slice(6);
-                            if (raw === '[DONE]') { finished = true; break; }
-                            textarea.value += decodeSseData(raw);
-                        }
-                    }
-                }
+                await generateInto(textarea, `/writing/tasks/${TASK_ID}/generate_outline`, 'GET');
                 M.toast({html: '大纲生成完成', classes: 'indigo'});
             } catch (e) {
                 M.toast({html: '生成大纲失败：' + e.message, classes: 'red'});
@@ -3091,58 +3516,45 @@
             }
             if (viewMode === 'sections') {
                 M.toast({
-                    html: '当前是分段编辑视图，"更新内容"会基于大纲重新生成全文并覆盖现有内容，不会包含已生成的分段草稿。请先点击"合并为全文"，再使用此按钮。',
+                    html: '请点击“查看全文”后再更新全文。更新全文不会改变分段正文。',
                     classes: 'orange',
                     displayLength: 6000,
                 });
                 return;
             }
+            const expectedVersion = articleVersion;
+            generatingArticle = true;
+            updateViewToggle();
             const btn = this;
             btn.disabled = true;
             btn.textContent = '生成中...';
             const preview = document.getElementById('content-preview');
-            document.getElementById('content-empty').style.display = 'none';
-            document.getElementById('content-textarea').style.display = 'none';
-            document.getElementById('footer-actions').style.display = 'none';
-            preview.style.display = 'block';
+            const previousHTML = preview.innerHTML;
+            const displays = ['content-preview','content-empty','content-textarea','footer-actions']
+                .map(id => [document.getElementById(id), document.getElementById(id).style.display]);
+            for (const [element] of displays) element.style.display = element === preview ? 'block' : 'none';
             preview.innerHTML = '<p style="color:#9e9e9e;font-family:sans-serif;font-size:13px">生成中，请稍候...</p>';
-            let fullContent = '';
             try {
-                const resp = await fetch(`/writing/tasks/${TASK_ID}/generate_content`, {method: 'POST'});
-                if (!resp.ok) throw new Error('请求失败');
-                const reader = resp.body.getReader();
-                const decoder = new TextDecoder();
-                let buffer = '';
-                let finished = false;
-                while (!finished) {
-                    const {done, value} = await reader.read();
-                    if (done) break;
-                    buffer += decoder.decode(value, {stream: true});
-                    const lines = buffer.split('\n');
-                    buffer = lines.pop();
-                    for (const line of lines) {
-                        if (line.startsWith('data: ')) {
-                            const raw = line.slice(6);
-                            if (raw === '[DONE]') { finished = true; break; }
-                            fullContent += decodeSseData(raw);
-                            preview.innerHTML = `<p style="color:#9e9e9e;font-family:sans-serif;font-size:13px">生成中... 已完成 ${fullContent.length} 字</p>`;
-                        }
-                    }
-                }
-                exitEditMode(fullContent);
+                const fullContent = await sseStream(`/writing/tasks/${TASK_ID}/generate_content`, 'POST', (_, size) => {
+                    preview.textContent = '生成中… 已完成 ' + size + ' 字符';
+                });
+                if (!fullContent.trim()) throw new Error('生成内容为空');
                 const saveResp = await fetch(`/writing/tasks/${TASK_ID}/content`, {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({content: fullContent})
+                    body: JSON.stringify({content: fullContent, expected_version: expectedVersion})
                 });
-                if (!saveResp.ok) throw new Error('内容保存失败');
-                contentSaved = true;
+                if (!saveResp.ok) throw await responseError(saveResp);
+                exitEditMode(fullContent, (await saveResp.json()).version);
                 btn.textContent = '排版中...';
                 await applyFormatting();
             } catch (e) {
-                M.toast({html: '生成失败：' + e.message, classes: 'red'});
+                preview.innerHTML = previousHTML;
+                for (const [element, display] of displays) element.style.display = display;
+                M.toast({html: '生成失败：' + escHtml(e.message), classes: 'red', displayLength:8000});
             } finally {
-                btn.disabled = false;
+                generatingArticle = false;
+                updateViewToggle();
                 btn.textContent = '更新内容';
                 checkDirty();
             }
@@ -3237,6 +3649,8 @@
         M.AutoInit();
         M.Modal.init(document.querySelectorAll('#modal-style-req, #modal-content-req, #modal-outline, #modal-toc, #modal-references'));
         initSettingsListeners();
+        initStyleSamples();
+        initLearning();
 
         document.getElementById('btn-view-toggle').addEventListener('click', function () {
             if (viewMode === 'sections') showArticleView();
@@ -3322,7 +3736,7 @@
             const m = M.Modal.getInstance(document.getElementById('modal-del-writing'));
             try {
                 const r = await fetch('/writing/tasks/' + taskId, { method: 'DELETE' });
-                if (!r.ok) throw new Error(await r.text());
+                if (!r.ok) throw await responseError(r);
                 if (m) m.close();
                 M.toast({ html: '写作任务已删除', classes: 'indigo' });
                 if (String(taskId) === String(TASK_ID)) {
